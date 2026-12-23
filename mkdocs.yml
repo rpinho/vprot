@@ -51,6 +51,8 @@ nav:
       - vProt-RFantibody & MPNN: engines/rfantibody.md
       - vProt-BoltzGen & BoltzIF: engines/boltzgen.md
       - vProt-BindCraft2: engines/bindcraft2.md
+      - vProt-TurboCraft2: engines/turbocraft2.md
+      - vProt-FreeBindCraft: engines/freebindcraft.md
       - vProt-Germinal & Relax: engines/germinal.md
   - Serving:
       - Resident Serving & VMM: SERVING_ARCHITECTURE.md

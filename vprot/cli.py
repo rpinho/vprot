@@ -17,14 +17,21 @@ from vprot.runtime import detect_gpus
 def _build_run_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="vprot run",
-        description="Unified vProt hub: run vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, or vprot-germinal-multi from one CLI or JSON/YAML config.",
+        description=(
+            "Unified vProt hub: run vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, "
+            "vprot-turbocraft2, vprot-freebindcraft, vprot-germinal, or vprot-germinal-multi "
+            "from one CLI or JSON/YAML config."
+        ),
     )
     ap.add_argument(
         "--engine",
         "-e",
         type=str,
         default=None,
-        help="Design engine: vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, or vprot-germinal-multi.",
+        help=(
+            "Design engine: vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, "
+            "vprot-turbocraft2, vprot-freebindcraft, vprot-germinal, or vprot-germinal-multi."
+        ),
     )
     ap.add_argument(
         "--config",
@@ -81,9 +88,21 @@ def _build_run_parser() -> argparse.ArgumentParser:
     bg_grp.add_argument("--boltz2-weights", type=Path, default=None, help="Boltz-2 weights directory for cf-af3")
     bg_grp.add_argument("--refold-seeds", type=int, nargs="+", default=None, help="Seeds for Boltz-2 refolding")
 
-    # vProt-BindCraft2 options
-    bc2_grp = ap.add_argument_group("vProt-BindCraft2 options (--engine vprot-bindcraft2)")
-    bc2_grp.add_argument("--settings", type=Path, default=None, help="BindCraft2 campaign settings JSON")
+    # vProt-BindCraft2 / TurboCraft2 / FreeBindCraft options
+    bc2_grp = ap.add_argument_group(
+        "vProt-BindCraft2 / vProt-TurboCraft2 / vProt-FreeBindCraft options"
+    )
+    bc2_grp.add_argument("--settings", type=Path, default=None, help="Campaign or target settings JSON")
+    bc2_grp.add_argument("--modality", type=str, default=None, help="TurboCraft2 modality preset (e.g. binder, VHH, scFv, peptide)")
+    bc2_grp.add_argument("--core", type=str, default=None, help="TurboCraft2 core profile (e.g. benchmark)")
+    bc2_grp.add_argument("--early-exit", type=str, default=None, help="TurboCraft2/FreeBindCraft empirical early-exit mode (safe, balanced, shadow, off)")
+    bc2_grp.add_argument("--mol1", action="store_true", default=None, help="Enable Mol-1 orthogonal co-folding validation (TurboCraft2/FreeBindCraft)")
+    bc2_grp.add_argument("--filters", type=Path, default=None, help="FreeBindCraft filters JSON")
+    bc2_grp.add_argument("--advanced", type=Path, default=None, help="FreeBindCraft advanced settings JSON")
+    bc2_grp.add_argument("--backend", type=str, default=None, help="FreeBindCraft scoring backend (tmol, openmm, pyrosetta)")
+    bc2_grp.add_argument("--with-pyrosetta", action="store_true", help="FreeBindCraft: do not pass --no-pyrosetta")
+    bc2_grp.add_argument("--max-attempts", type=int, default=None, help="FreeBindCraft maximum trajectory attempts")
+    bc2_grp.add_argument("--rank-by", type=str, default=None, help="FreeBindCraft ranking metric (i_pTM, ipSAE, mol1)")
 
     # vProt-Germinal & vProt-Germinal-Multi options
     germ_grp = ap.add_argument_group("vProt-Germinal & vProt-Germinal-Multi options (--engine vprot-germinal|vprot-germinal-multi)")
@@ -131,7 +150,8 @@ def _run_hub_cli(argv: list[str]) -> int:
     engine = args.engine or cfg.pop("engine", None)
     if not engine:
         ap.error(
-            "Provide --engine (vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, vprot-germinal-multi) "
+            "Provide --engine (vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, "
+            "vprot-turbocraft2, vprot-freebindcraft, vprot-germinal, vprot-germinal-multi) "
             "or set 'engine' in --config."
         )
     canonical_engine = normalize_engine_name(str(engine))
@@ -187,8 +207,17 @@ def _run_hub_cli(argv: list[str]) -> int:
         "refold": args.refold,
         "boltz2_weights": args.boltz2_weights,
         "refold_seeds": args.refold_seeds,
-        # BindCraft2
+        # BindCraft2 / TurboCraft2 / FreeBindCraft
         "settings": args.settings,
+        "modality": args.modality,
+        "core": args.core,
+        "early_exit": args.early_exit,
+        "mol1": args.mol1,
+        "filters": args.filters,
+        "advanced": args.advanced,
+        "backend": args.backend,
+        "max_attempts": args.max_attempts,
+        "rank_by": args.rank_by,
         # Germinal / Germinal-multi
         "targets": args.targets,
         "preset": args.preset,
@@ -222,6 +251,8 @@ def _run_hub_cli(argv: list[str]) -> int:
         kwargs["use_cuda_graph"] = False
     if args.no_relax:
         kwargs["relax"] = False
+    if args.with_pyrosetta:
+        kwargs["no_pyrosetta"] = False
     if extra_args:
         merged_extra = list(kwargs.get("extra_args", []))
         merged_extra.extend(extra_args)
@@ -276,6 +307,8 @@ def _run_engines_cli(argv: list[str]) -> int:
         mods = ", ".join(info.get("modalities", ()))
         print(f"  - {name}{aliases} [{status}] | modalities: {mods}")
         print(f"      {info['description']}")
+        if not info.get("ready") and info.get("hint"):
+            print(f"      hint: {info['hint']}")
     return 0
 
 
@@ -500,6 +533,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         return int(bc2_cli.main(raw[1:]) or 0)
+    if raw and raw[0] == "turbocraft2":
+        from vprot.design.turbocraft2.runner import run_turbocraft2_cli
+
+        return run_turbocraft2_cli(raw[1:])
+    if raw and raw[0] == "freebindcraft":
+        from vprot.design.freebindcraft.runner import run_freebindcraft_cli
+
+        return run_freebindcraft_cli(raw[1:])
 
     ap = argparse.ArgumentParser(
         prog="vprot",
@@ -511,7 +552,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("info", help="Print detected GPUs and available native CUDA binaries")
     p_serve = sub.add_parser("serve", help="Start resident multi-model GPU serving daemon (REST + SSE)")
     p_serve.add_argument("extra", nargs=argparse.REMAINDER)
-    p_run = sub.add_parser("run", help="Unified design entrypoint (--engine vprot-rfantibody|vprot-boltzgen|vprot-bindcraft2|vprot-germinal|vprot-germinal-multi or --config)")
+    p_run = sub.add_parser(
+        "run",
+        help="Unified design entrypoint (--engine vprot-rfantibody|vprot-boltzgen|vprot-bindcraft2|vprot-turbocraft2|vprot-freebindcraft|vprot-germinal|vprot-germinal-multi or --config)",
+    )
     p_run.add_argument("extra", nargs=argparse.REMAINDER)
     p_eng = sub.add_parser("engines", help="List registered design engines and readiness")
     p_eng.add_argument("extra", nargs=argparse.REMAINDER)
@@ -551,6 +595,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_bc2 = sub.add_parser("bindcraft2", aliases=["bc2"], help="Run native CUDA BindCraft2 differentiable AF2 design (bc2_cuda)")
     p_bc2.add_argument("extra", nargs=argparse.REMAINDER)
+
+    p_tc2 = sub.add_parser("turbocraft2", help="Run unmodified TurboCraft2 submodule CLI (Ariax Bio accelerated BindCraft2 fork)")
+    p_tc2.add_argument("extra", nargs=argparse.REMAINDER)
+
+    p_fbc = sub.add_parser("freebindcraft", help="Run unmodified FreeBindCraft submodule CLI (Ariax Bio PyRosetta-free BindCraft fork)")
+    p_fbc.add_argument("extra", nargs=argparse.REMAINDER)
 
     args = ap.parse_args(argv)
     if args.cmd == "info" or args.cmd is None:

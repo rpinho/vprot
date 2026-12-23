@@ -33,13 +33,20 @@ by users remain governed solely by their original authors' licenses:
      (see `third_party/colabfold-cuda/LICENSE`).
    - Components: Native CUDA AF3/Boltz-2 (`af3/`), AF2 (`af2/`, `grad/`), RFD4P (`rfd4p/`), OpenMM-compatible Amber99SB GPU relaxer (`omm/relax/` -> `vprot-relax`)
 
-5. TurboCraft2 (Ariax Bio, LLC)
+5. TurboCraft2 (`third_party/TurboCraft2`, unmodified git submodule; Aaron Ring / Ariax Bio, LLC)
    - Upstream: https://github.com/cytokineking/TurboCraft2
-   - Copyright (c) 2026 Ariax Bio, LLC
-   - License: Ariax Bio Source-Available License 1.0
-     (`SPDX-License-Identifier: LicenseRef-AriaxBio-SAL-1.0`, verbatim in
-     `LICENSES/AriaxBio-SAL-1.0.txt`; commercial licensing: licensing@ariax.bio).
-   - Attribution & covered material:
+   - Derived from BindCraft2 (https://github.com/PacesaLab/BindCraft2, Martin Pacesa / University of Zurich)
+   - Copyright (c) 2026 Ariax Bio, LLC (and upstream BindCraft2 contributors)
+   - Licenses:
+     - Ariax Bio Source-Available License 1.0 (`SPDX-License-Identifier: LicenseRef-AriaxBio-SAL-1.0`,
+       see `third_party/TurboCraft2/LICENSE` and `LICENSES/AriaxBio-SAL-1.0.txt`;
+       commercial licensing: licensing@ariax.bio).
+     - BindCraft2 Source-Available License (Hosting-Restricted)
+       (`SPDX-License-Identifier: LicenseRef-BindCraft2-SAL`, see `third_party/TurboCraft2/LICENSES/BindCraft2-SAL.txt`).
+   - Integration & covered material:
+     - `third_party/TurboCraft2` is linked as an unmodified git submodule and launched via the
+       thin Apache-2.0 CLI hub adapter in `vprot/design/turbocraft2/` (CLI / local execution only;
+       not exposed via `vprot serve`).
      - `vprot/design/bindcraft2/async_stage.py` (`_retire_pending` and the single-target
        schedule guard) closely mirrors TurboCraft2's `bindcraft/trajectory.py`
        (`_consume_pending`) and is governed by `LicenseRef-AriaxBio-SAL-1.0`
@@ -87,3 +94,15 @@ by users remain governed solely by their original authors' licenses:
     - License: AlphaFold 3 Model Parameters Terms of Use (academic non-commercial use only;
       https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md;
       requires explicit `--accept-model-terms=alphafold3` in `colabfold-cuda`/`colabfold-metal`).
+
+13. FreeBindCraft (`third_party/FreeBindCraft`, unmodified git submodule; Aaron Ring / Ariax Bio, LLC)
+    - Upstream: https://github.com/cytokineking/FreeBindCraft
+    - Derived from BindCraft (https://github.com/martinpacesa/BindCraft, Martin Pacesa / EPFL & UZH)
+    - Copyright (c) 2026 Ariax Bio, LLC (and upstream BindCraft contributors)
+    - License: Ariax Bio Source-Available License 1.0
+      (`SPDX-License-Identifier: LicenseRef-AriaxBio-SAL-1.0`, see `third_party/FreeBindCraft/LICENSE`;
+      commercial licensing: licensing@ariax.bio; upstream BindCraft components remain under MIT,
+      see `third_party/FreeBindCraft/THIRD_PARTY_LICENSES.md`).
+    - Integration: `third_party/FreeBindCraft` is linked as an unmodified git submodule and launched
+      via the thin Apache-2.0 CLI hub adapter in `vprot/design/freebindcraft/` (CLI / local execution
+      only; not exposed via `vprot serve`).

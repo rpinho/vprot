@@ -151,8 +151,20 @@ WEIGHT_REGISTRY: tuple[WeightSpec, ...] = (
     WeightSpec(
         id="alphafold2",
         description="AlphaFold 2 Multimer v3 + PTM parameters (params_model_*.npz)",
-        engines=("vprot-bindcraft2", "vprot-germinal", "vprot-germinal-multi"),
-        required_for=("vprot-bindcraft2", "vprot-germinal", "vprot-germinal-multi"),
+        engines=(
+            "vprot-bindcraft2",
+            "vprot-turbocraft2",
+            "vprot-freebindcraft",
+            "vprot-germinal",
+            "vprot-germinal-multi",
+        ),
+        required_for=(
+            "vprot-bindcraft2",
+            "vprot-turbocraft2",
+            "vprot-freebindcraft",
+            "vprot-germinal",
+            "vprot-germinal-multi",
+        ),
         target_relpath="alphafold",
         raw_relpath="alphafold/alphafold_params_2022-12-06.tar",
         url="https://storage.googleapis.com/alphafold/alphafold_params_2022-12-06.tar",

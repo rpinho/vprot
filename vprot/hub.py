@@ -4,6 +4,8 @@ Supported engines (strict `vprot-*` identifiers):
   - ``vprot-rfantibody``:     Zero-DGL resident 3-stage RFdiffusion_Ab -> ProteinMPNN -> RF2_Ab
   - ``vprot-boltzgen``:       Resident BoltzGen-1 batched EDM -> BoltzIF -> optional Boltz-2 refolding
   - ``vprot-bindcraft2``:     Differentiable AF2-Multimer/PTM hallucination + resident cf-af2 refolding
+  - ``vprot-turbocraft2``:    Unmodified TurboCraft2 submodule (Ariax Bio / Pacesa Lab BindCraft2 fork; CLI-only)
+  - ``vprot-freebindcraft``:  Unmodified FreeBindCraft submodule (Ariax Bio PyRosetta-free BindCraft fork; CLI-only)
   - ``vprot-germinal``:       PyRosetta-free single-target antibody hallucination + AbMPNN + vprot-relax
   - ``vprot-germinal-multi``: PyRosetta-free simultaneous K-target antibody co-optimization
 
@@ -25,12 +27,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from vprot.design.boltzgen.runner import find_colabfold_cuda_binary
+from vprot.design.freebindcraft.runner import probe_freebindcraft, run_freebindcraft
 from vprot.design.rfantibody.runner import find_native_binary
+from vprot.design.turbocraft2.runner import probe_turbocraft2, run_turbocraft2
 
 ENGINE_ALIASES: dict[str, str] = {
     "vprot-rfantibody": "vprot-rfantibody",
     "vprot-boltzgen": "vprot-boltzgen",
     "vprot-bindcraft2": "vprot-bindcraft2",
+    "vprot-turbocraft2": "vprot-turbocraft2",
+    "vprot-freebindcraft": "vprot-freebindcraft",
     "vprot-germinal": "vprot-germinal",
     "vprot-germinal-multi": "vprot-germinal-multi",
 }
@@ -1071,6 +1077,26 @@ register_engine(
         readiness_fn=_probe_germinal,
     )
 )
+register_engine(
+    EngineSpec(
+        name="vprot-turbocraft2",
+        aliases=(),
+        description="TurboCraft2 (Ariax Bio accelerated BindCraft2 fork; unmodified submodule, CUDA/Metal, CLI-only)",
+        modalities=("protein", "nanobody", "antibody", "peptide", "hallucination"),
+        runner=run_turbocraft2,
+        readiness_fn=probe_turbocraft2,
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-freebindcraft",
+        aliases=(),
+        description="FreeBindCraft (Ariax Bio PyRosetta-free accelerated BindCraft fork; unmodified submodule, CUDA/Metal, CLI-only)",
+        modalities=("protein", "peptide", "hallucination"),
+        runner=run_freebindcraft,
+        readiness_fn=probe_freebindcraft,
+    )
+)
 
 
 def list_engines(weights_dir: Path | str | None = None) -> dict[str, dict[str, Any]]:
@@ -1126,7 +1152,8 @@ def run(
     ----------
     engine:
         Engine identifier: ``"vprot-rfantibody"``, ``"vprot-boltzgen"``,
-        ``"vprot-bindcraft2"``, ``"vprot-germinal"``, or ``"vprot-germinal-multi"``.
+        ``"vprot-bindcraft2"``, ``"vprot-turbocraft2"``, ``"vprot-freebindcraft"``,
+        ``"vprot-germinal"``, or ``"vprot-germinal-multi"``.
     out_dir:
         Output directory where engine artifacts and ``vprot_run.json`` are written.
     precision:

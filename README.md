@@ -22,7 +22,9 @@ All engines support `--fast` (default Tensor Core / MPS) and `--exact` (strict F
 | **`vprot-rfantibody`** | [RFantibody](https://github.com/RosettaCommons/RFantibody) | Zero-DGL resident 3-stage pipeline (`0.00018 Å` FP32 parity, `2.87×` `--fast`, `2.58×` lower VRAM) |
 | **`vprot-mpnn` / `vprot-abmpnn` / `vprot-boltzif`** | ProteinMPNN / AbMPNN / BoltzIF | Bit-exact FP32 (`0.0` greedy), up to `9,444 seq/s` CUDA / `1,523 seq/s` Metal |
 | **`vprot-boltzgen`** | [BoltzGen](https://github.com/HannesStark/boltzgen) | Lossless FP32 (`0.00029 Å`), `4.93×` trunk, `6.75×` EDM (`1,831 designs/min` at `B=16`) |
-| **`vprot-bindcraft2`** | [BindCraft2](https://github.com/PacesaLab/BindCraft2) | Differentiable AF2 `_core` + resident `vprot-af2` (54-test CUDA gate; Metal FP32 grad `cos = 1.000000`) |
+| **`vprot-bindcraft2`** | [BindCraft2](https://github.com/PacesaLab/BindCraft2) (Pacesa Lab / UZH) | Differentiable AF2 `_core` + resident `vprot-af2` (54-test CUDA gate; Metal FP32 grad `cos = 1.000000`) |
+| **`vprot-turbocraft2`** | [TurboCraft2](https://github.com/cytokineking/TurboCraft2) (Aaron Ring / Ariax Bio; BindCraft2 fork) | Unmodified submodule + thin CLI hub launcher (`vprot run` / `vprot turbocraft2`, shared AF2 weights, CUDA & Metal; CLI-only) |
+| **`vprot-freebindcraft`** | [FreeBindCraft](https://github.com/cytokineking/FreeBindCraft) (Aaron Ring / Ariax Bio; BindCraft fork) | Unmodified submodule + thin CLI hub launcher (`vprot run` / `vprot freebindcraft`, PyRosetta-free `tmol`/GPU OpenMM, CUDA & Metal; CLI-only) |
 | **`vprot-germinal`** & **`vprot-germinal-multi`** | [Germinal](https://github.com/SantiagoMille/germinal) & [Germinal-multi](https://github.com/twidatalla/germinal-multi) | 100% PyRosetta-free single/multi-target design (`3.41×–4.67×` vs JAX, `13.2×` `vprot-abmpnn`) |
 | **`vprot-relax`** | `colabfold-cuda` / `colabfold-metal` | Zero-dependency GPU Amber99SB relaxer (`93 ms` GPU / `102 ms` HTTP CUDA, `256 ms` Metal, `0` violations) |
 
@@ -74,7 +76,7 @@ Full guides, per-engine recipes, serving API reference, and benchmark reports li
 
 - **[Installation](docs/getting-started/installation.md)** — CUDA 12/13 prebuilts, source builds, Apple Silicon Metal, and weight setup
 - **[Quick Start & Hub CLI](docs/getting-started/quickstart.md)** — `vprot run`, Python API, `vprot serve`, and repository layout
-- **Engine Guides:** [vProt-RFantibody & MPNN](docs/engines/rfantibody.md) · [vProt-BoltzGen & BoltzIF](docs/engines/boltzgen.md) · [vProt-BindCraft2](docs/engines/bindcraft2.md) · [vProt-Germinal & Relax](docs/engines/germinal.md)
+- **Engine Guides:** [vProt-RFantibody & MPNN](docs/engines/rfantibody.md) · [vProt-BoltzGen & BoltzIF](docs/engines/boltzgen.md) · [vProt-BindCraft2](docs/engines/bindcraft2.md) · [vProt-TurboCraft2](docs/engines/turbocraft2.md) · [vProt-FreeBindCraft](docs/engines/freebindcraft.md) · [vProt-Germinal & Relax](docs/engines/germinal.md)
 - **[Resident Serving & VMM](docs/SERVING_ARCHITECTURE.md)** · **[Apple Silicon Metal](docs/METAL_BACKEND.md)** · **[Architecture Blueprint](docs/ARCHITECTURE_BLUEPRINT.md)** · **[Roadmap](ROADMAP.md)**
 - **[Model Weights & Third-Party Licenses](docs/licensing.md)** — per-model upstream license table & hosting terms
 
@@ -84,4 +86,4 @@ Development, verification, and GPU benchmarking of `vProt` were supported in par
 
 ## License
 
-`vProt` original code is released under the **Apache License 2.0** ([LICENSE](LICENSE)). Model weights are never bundled or re-licensed and remain governed by their upstream terms (defaults: MIT / CC BY 4.0; optional AF3/IgLM: non-commercial; BindCraft2/TurboCraft2: source-available hosting-restricted) — see **[docs/licensing.md](docs/licensing.md)** and **[NOTICE](NOTICE)**.
+`vProt` original code is released under the **Apache License 2.0** ([LICENSE](LICENSE)). Model weights are never bundled or re-licensed and remain governed by their upstream terms (defaults: MIT / CC BY 4.0; optional AF3/IgLM: non-commercial; BindCraft2, TurboCraft2, and FreeBindCraft unmodified submodules: source-available hosting-restricted) — see **[docs/licensing.md](docs/licensing.md)** and **[NOTICE](NOTICE)**.
