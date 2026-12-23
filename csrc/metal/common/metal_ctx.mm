@@ -129,8 +129,19 @@ void MetalBuffer::allocate(size_t nbytes) {
         id<MTLDevice> dev = shared_device();
         id<MTLBuffer> b = [dev newBufferWithLength:nbytes options:MTLResourceStorageModeShared];
         if (!b) {
-            throw std::runtime_error("Metal newBufferWithLength failed for " +
-                                     std::to_string(nbytes) + " bytes");
+            // Make the failure actionable: report the device limits so users on 8-16 GB Macs
+            // know to shrink the batch (e.g. `vprot-mpnn bench --B 128` at L=233 asks for ~4.2 GiB).
+            auto gib = [](size_t v) {
+                char s[32];
+                std::snprintf(s, sizeof(s), "%.2f GiB", static_cast<double>(v) / (1024.0 * 1024.0 * 1024.0));
+                return std::string(s);
+            };
+            throw std::runtime_error(
+                "Metal newBufferWithLength failed for " + std::to_string(nbytes) + " bytes (" + gib(nbytes) +
+                "); device maxBufferLength = " + gib(static_cast<size_t>([dev maxBufferLength])) +
+                ", recommendedMaxWorkingSetSize = " + gib(static_cast<size_t>([dev recommendedMaxWorkingSetSize])) +
+                ", currently allocated = " + gib(static_cast<size_t>([dev currentAllocatedSize])) +
+                ". Reduce the batch size (--B) or sequence length.");
         }
         cpu_ptr = [b contents];
         bytes = nbytes;
