@@ -338,7 +338,7 @@ def test_http_server_and_vprot_client_roundtrip() -> None:
             assert m["object"] == "list"
             assert any(x["id"] == "vprot-mpnn" and x["state"] == "loaded" for x in m["data"])
 
-            with urllib.request.urlopen(f"{base_url}/openapi.json", timeout=5.0) as resp:
+            with client._opener.open(f"{base_url}/openapi.json", timeout=5.0) as resp:
                 spec = json.loads(resp.read().decode("utf-8"))
                 assert "/v1/inverse-fold" in spec["paths"]
                 assert "/v1/relax" in spec["paths"]
@@ -577,3 +577,62 @@ def test_model_pool_release_not_blocked_by_slow_load() -> None:
         await pool.shutdown_all()
 
     asyncio.run(_run())
+
+
+def test_client_loopback_host_detection() -> None:
+    from vprot.client import _is_loopback_host
+
+    for host in ("127.0.0.1", "127.8.9.10", "::1", "[::1]", "localhost", "LOCALHOST.", "api.localhost"):
+        assert _is_loopback_host(host), host
+    for host in (None, "", "10.0.0.5", "192.168.1.2", "example.org", "localhost.example.org", "::"):
+        assert not _is_loopback_host(host), host
+
+
+def test_client_bypasses_http_proxy_for_loopback_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """VProtClient must reach a local `vprot serve` even when HTTP(S)_PROXY is exported without NO_PROXY."""
+    import socket
+
+    # A proxy URL pointing at a closed local port: any request routed through it fails.
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead_proxy = f"http://127.0.0.1:{s.getsockname()[1]}"
+    for var in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    for var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(var, dead_proxy)
+
+    ready_evt = threading.Event()
+    holder: dict[str, Any] = {}
+
+    def run_server_thread() -> None:
+        async def _serve() -> None:
+            cfg = ServeConfig(host="127.0.0.1", port=0, vram_budget_mb=8000.0, total_vram_mb=16000.0)
+            srv = VProtServer(cfg, worker_factory=lambda name: MockWorker(name, vram_mb=100.0))
+            await srv.start()
+            holder["port"] = srv.bound_port
+            holder["ev"] = asyncio.Event()
+            holder["loop"] = asyncio.get_running_loop()
+            ready_evt.set()
+            await holder["ev"].wait()
+            await srv.stop()
+
+        asyncio.run(_serve())
+
+    t = threading.Thread(target=run_server_thread, daemon=True)
+    t.start()
+    assert ready_evt.wait(timeout=10.0)
+    try:
+        for host in ("127.0.0.1", "localhost"):
+            with VProtClient(f"http://{host}:{holder['port']}", timeout_s=10.0) as client:
+                assert client.health()["status"] == "ok"
+                assert "vprot_requests_total" in client.metrics_text()
+        # Non-loopback hosts keep honouring the proxy environment.
+        def _proxies(c: VProtClient) -> dict[str, str]:
+            # An empty ProxyHandler registers no *_open methods, so OpenerDirector drops it entirely.
+            return next((h.proxies for h in c._opener.handlers if isinstance(h, urllib.request.ProxyHandler)), {})
+
+        assert _proxies(VProtClient("http://10.0.0.5:8000")).get("http") == dead_proxy
+        assert _proxies(VProtClient("http://127.0.0.1:8000")) == {}
+    finally:
+        holder["loop"].call_soon_threadsafe(holder["ev"].set)
+        t.join(timeout=10.0)
