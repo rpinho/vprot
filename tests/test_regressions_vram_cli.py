@@ -2,6 +2,7 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -82,7 +83,18 @@ def test_cli_flag_overrides_config_without_duplicate_kwargs(tmp_path, monkeypatc
             dry_run=dry_run,
             kwargs=kwargs,
         )
-        return {"ok": True}
+        return SimpleNamespace(
+            dry_run=dry_run,
+            engine=engine,
+            precision=precision,
+            out_dir=out_dir,
+            command=["vprot", engine],
+            candidates=[],
+            elapsed_sec=0.0,
+            metadata={},
+            artifacts={},
+            exit_code=0,
+        )
 
     monkeypatch.setattr(cli, "hub_run", _fake_run)
     rc = cli._run_hub_cli(["--config", str(cfg_path), "--out-dir", str(out_dir)] + argv)
