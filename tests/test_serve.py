@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -636,3 +636,222 @@ def test_client_bypasses_http_proxy_for_loopback_server(monkeypatch: pytest.Monk
     finally:
         holder["loop"].call_soon_threadsafe(holder["ev"].set)
         t.join(timeout=10.0)
+
+
+def _start_mock_server(**cfg_kwargs: Any) -> tuple[Any, int, Callable[[], None]]:
+    """Run a MockWorker-backed VProtServer on an ephemeral loopback port in a thread."""
+    ready_evt = threading.Event()
+    holder: dict[str, Any] = {}
+
+    def run_server_thread() -> None:
+        async def _serve() -> None:
+            cfg = ServeConfig(
+                host="127.0.0.1", port=0, vram_budget_mb=8000.0, total_vram_mb=16000.0, **cfg_kwargs
+            )
+            srv = VProtServer(cfg, worker_factory=lambda name: MockWorker(name, vram_mb=100.0, trim_mb=8.0))
+            await srv.start()
+            holder.update(srv=srv, port=srv.bound_port, ev=asyncio.Event(), loop=asyncio.get_running_loop())
+            ready_evt.set()
+            await holder["ev"].wait()
+            await srv.stop()
+
+        asyncio.run(_serve())
+
+    t = threading.Thread(target=run_server_thread, daemon=True)
+    t.start()
+    assert ready_evt.wait(timeout=10.0)
+
+    def stop() -> None:
+        holder["loop"].call_soon_threadsafe(holder["ev"].set)
+        t.join(timeout=10.0)
+
+    return holder["srv"], holder["port"], stop
+
+
+def _raw_http_bytes(port: int, raw_request: bytes) -> tuple[int, str]:
+    import socket
+
+    data = b""
+    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
+        sock.sendall(raw_request)
+        while chunk := sock.recv(65536):
+            data += chunk
+    text = data.decode("utf-8", errors="replace")
+    return int(text.split(" ", 2)[1]), text.split("\r\n\r\n", 1)[-1]
+
+
+def _raw_http(port: int, method: str, path: str, headers: dict[str, str], body: bytes = b"") -> tuple[int, str]:
+    hdr = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+    req = f"{method} {path} HTTP/1.1\r\n{hdr}Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body
+    return _raw_http_bytes(port, req)
+
+
+def test_serve_rejects_cross_origin_simple_posts() -> None:
+    """Browser 'simple' requests (text/plain, form, no body) must not reach handlers (CSRF)."""
+    srv, port, stop = _start_mock_server()
+    host = {"Host": f"127.0.0.1:{port}"}
+    try:
+        # Simple POST without Origin (e.g. Referrer-Policy: no-referrer) or with loopback Origin -> 415
+        status, _ = _raw_http(
+            port,
+            "POST",
+            "/v1/models/vprot-relax/load",
+            {**host, "Content-Type": "text/plain"},
+            b"{}",
+        )
+        assert status == 415
+        status, _ = _raw_http(
+            port,
+            "POST",
+            "/v1/models/vprot-relax/load",
+            {**host, "Origin": f"http://127.0.0.1:{port}", "Content-Type": "text/plain"},
+            b"{}",
+        )
+        assert status == 415
+        status, _ = _raw_http(
+            port,
+            "POST",
+            "/v1/relax",
+            {**host, "Content-Type": "application/x-www-form-urlencoded"},
+            b'{"pdb_path": "/etc/hosts", "out_path": "/tmp/clobbered.pdb"}',
+        )
+        assert status == 415
+        status, _ = _raw_http(port, "POST", "/v1/models/trim", host)  # no Content-Type, no body
+        assert status == 415
+        assert not any(m.get("state") == "loaded" for m in srv.pool.status_snapshot()["models"])
+
+        # Same-origin JSON clients are unaffected, including a charset parameter.
+        status, body = _raw_http(
+            port,
+            "POST",
+            "/v1/models/vprot-relax/load",
+            {**host, "Content-Type": "application/json; charset=utf-8"},
+            b"{}",
+        )
+        assert status == 200 and json.loads(body)["ok"] is True
+    finally:
+        stop()
+
+
+def test_serve_origin_check_on_post_and_options() -> None:
+    """Direct Origin validation rejects external and `null` origins with 403 unless allowed by CORS."""
+    _, port, stop = _start_mock_server(allowed_hosts=["tunnel.internal"])
+    host = {"Host": f"127.0.0.1:{port}"}
+    json_ct = {"Content-Type": "application/json"}
+    try:
+        # Unset --cors-allow-origin: external, null, file://, and malformed origins rejected with 403
+        for bad_origin in (
+            "https://evil.example",
+            "null",
+            "file:///tmp/exploit.html",
+            "http://localhost:8000@evil.example",
+        ):
+            status, _ = _raw_http(port, "OPTIONS", "/v1/models/trim", {**host, "Origin": bad_origin})
+            assert status == 403, bad_origin
+            status, _ = _raw_http(port, "POST", "/v1/models/trim", {**host, "Origin": bad_origin, **json_ct}, b"{}")
+            assert status == 403, bad_origin
+
+        # Duplicate Origin headers rejected with 403
+        dup_origin_req = (
+            f"POST /v1/models/trim HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Origin: http://localhost:{port}\r\nOrigin: https://evil.example\r\n"
+            "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+        ).encode("ascii")
+        assert _raw_http_bytes(port, dup_origin_req)[0] == 403
+
+        # Loopback and --allowed-host origins succeed on OPTIONS (204) and JSON POST (200)
+        for ok_origin in (
+            f"http://127.0.0.1:{port}",
+            "http://localhost:3000",
+            "http://[::1]:5173",
+            "http://tunnel.internal:8080",
+        ):
+            status, _ = _raw_http(port, "OPTIONS", "/v1/models/trim", {**host, "Origin": ok_origin})
+            assert status == 204, ok_origin
+            status, _ = _raw_http(port, "POST", "/v1/models/trim", {**host, "Origin": ok_origin, **json_ct}, b"{}")
+            assert status == 200, ok_origin
+    finally:
+        stop()
+
+    # Explicit --cors-allow-origin: allows matching origin, rejects non-matching and `null` with 403
+    _, port2, stop2 = _start_mock_server(cors_allow_origin="https://studio.vbio.org")
+    host2 = {"Host": f"127.0.0.1:{port2}"}
+    try:
+        assert _raw_http(port2, "OPTIONS", "/v1/models/trim", {**host2, "Origin": "https://studio.vbio.org"})[0] == 204
+        assert (
+            _raw_http(port2, "POST", "/v1/models/trim", {**host2, "Origin": "https://studio.vbio.org", **json_ct}, b"{}")[0]
+            == 200
+        )
+        for bad in ("https://evil.example", "null"):
+            assert _raw_http(port2, "OPTIONS", "/v1/models/trim", {**host2, "Origin": bad})[0] == 403
+            assert _raw_http(port2, "POST", "/v1/models/trim", {**host2, "Origin": bad, **json_ct}, b"{}")[0] == 403
+    finally:
+        stop2()
+
+    # Wildcard --cors-allow-origin '*': allows cross-origin OPTIONS/JSON POST, still blocks text/plain (415)
+    _, port3, stop3 = _start_mock_server(cors_allow_origin="*")
+    host3 = {"Host": f"127.0.0.1:{port3}"}
+    try:
+        assert _raw_http(port3, "OPTIONS", "/v1/models/trim", {**host3, "Origin": "https://any.example"})[0] == 204
+        assert (
+            _raw_http(port3, "POST", "/v1/models/trim", {**host3, "Origin": "https://any.example", **json_ct}, b"{}")[0]
+            == 200
+        )
+        assert (
+            _raw_http(
+                port3,
+                "POST",
+                "/v1/models/trim",
+                {**host3, "Origin": "https://any.example", "Content-Type": "text/plain"},
+                b"{}",
+            )[0]
+            == 415
+        )
+    finally:
+        stop3()
+
+
+def test_serve_host_header_guard_blocks_dns_rebinding() -> None:
+    from vprot.serve.server import _host_header_name
+
+    assert _host_header_name("localhost:8000") == "localhost"
+    assert _host_header_name("[::1]:8000") == "::1"
+    for malformed in ("localhost:8000@evil.com", "localhost:abc", "localhost:99999", "[::1]:8000@evil.com", ":8000"):
+        assert _host_header_name(malformed) == "", malformed
+
+    _, port, stop = _start_mock_server(allowed_hosts=["tunnel.internal"])
+    json_hdr = {"Content-Type": "application/json"}
+    try:
+        for host in (f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}", "localhost", f"tunnel.internal:{port}"):
+            status, _ = _raw_http(port, "GET", "/v1/models", {"Host": host})
+            assert status == 200, host
+        for host in (
+            f"rebind.evil.example:{port}",
+            "evil.example",
+            f"127.0.0.1.evil.example:{port}",
+            "localhost:8000@evil.com",
+            "localhost:notaport",
+            "localhost:70000",
+            "[::1]:8000@evil.com",
+        ):
+            status, _ = _raw_http(port, "GET", "/v1/models", {"Host": host})
+            assert status == 421, host
+            status, _ = _raw_http(port, "POST", "/v1/models/trim", {"Host": host, **json_hdr}, b"{}")
+            assert status == 421, host
+
+        # Missing Host on HTTP/1.1 -> 400
+        no_host_req = b"GET /v1/models HTTP/1.1\r\nAccept: application/json\r\n\r\n"
+        assert _raw_http_bytes(port, no_host_req)[0] == 400
+
+        # Duplicate Host headers (both conflicting and identical) -> 400
+        for second_host in ("evil.example", f"127.0.0.1:{port}"):
+            dup_host_req = (
+                f"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nHost: {second_host}\r\n\r\n"
+            ).encode("ascii")
+            assert _raw_http_bytes(port, dup_host_req)[0] == 400, second_host
+    finally:
+        stop()
+
+    # Non-loopback binds (already expected to use --api-key) do not enforce Host names by default.
+    srv_cfg = VProtServer(ServeConfig(host="0.0.0.0", port=0), worker_factory=lambda n: MockWorker(n))
+    assert srv_cfg._enforce_host_header is False

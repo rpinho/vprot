@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import re
 import signal
@@ -40,6 +41,8 @@ _STATUS_TEXT = {
     405: "Method Not Allowed",
     408: "Request Timeout",
     413: "Payload Too Large",
+    415: "Unsupported Media Type",
+    421: "Misdirected Request",
     422: "Unprocessable Entity",
     500: "Internal Server Error",
     501: "Not Implemented",
@@ -96,6 +99,68 @@ def _reject_nan_constant(tok: str) -> Any:
     raise ValueError(f"Non-standard JSON constant not allowed: {tok!r}")
 
 
+_LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
+
+
+def _is_loopback_host(host: str | None) -> bool:
+    """True for `localhost`-style names and any 127.0.0.0/8 or ::1 literal."""
+    if not host:
+        return False
+    h = host.strip("[]").rstrip(".").lower()
+    if h in _LOOPBACK_NAMES or h.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _host_header_name(value: str) -> str:
+    """Extract and validate the lowercase host from an HTTP `Host` header (`[::1]:8000` -> `::1`).
+
+    Returns `""` on malformed syntax (userinfo `@`, path characters, whitespace, bad IPv6 brackets,
+    or a non-numeric / out-of-range `:port` suffix) so callers fail closed.
+    """
+    v = value.strip()
+    if not v or any(ch in v for ch in ("@", "/", "\\", "?", "#", " ", "\t")):
+        return ""
+    if v.startswith("["):
+        if "]" not in v:
+            return ""
+        host_part, rest = v[1:].split("]", 1)
+        try:
+            ipaddress.IPv6Address(host_part)
+        except ValueError:
+            return ""
+        if rest:
+            if not rest.startswith(":"):
+                return ""
+            port_str = rest[1:]
+            if not port_str or not port_str.isascii() or not port_str.isdigit() or int(port_str) > 65535:
+                return ""
+        return host_part.lower()
+    if "]" in v:
+        return ""
+    if ":" in v:
+        if v.count(":") != 1:
+            return ""
+        host_part, port_str = v.split(":", 1)
+        if not host_part or not port_str or not port_str.isascii() or not port_str.isdigit() or int(port_str) > 65535:
+            return ""
+        v = host_part
+    return v.rstrip(".").lower()
+
+
+def _normalize_allowed_host(value: str) -> str:
+    v = value.strip()
+    if not v:
+        return ""
+    try:
+        return str(ipaddress.IPv6Address(v)).lower()
+    except ValueError:
+        return _host_header_name(v)
+
+
 def _escape_prom_label(val: str) -> str:
     return val.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
@@ -119,6 +184,9 @@ class ServeConfig:
     allow_write_roots: list[Path] = field(default_factory=list)
     cors_allow_origin: str | None = None
     max_connections: int = 128
+    # Extra `Host` header names accepted when bound to loopback (e.g. an SSH-tunnel alias or
+    # reverse-proxy name). Loopback names are always accepted. Guards against DNS rebinding.
+    allowed_hosts: list[str] = field(default_factory=list)
 
 
 def _build_openapi_spec() -> dict[str, Any]:
@@ -188,6 +256,30 @@ class VProtServer:
 
         self._read_roots = [Path(r).resolve() for r in self.config.allow_read_roots]
         self._write_roots = [Path(r).resolve() for r in self.config.allow_write_roots]
+        self._enforce_host_header = _is_loopback_host(self.config.host) or bool(self.config.allowed_hosts)
+        self._allowed_host_names = {n for h in self.config.allowed_hosts if (n := _normalize_allowed_host(h))}
+
+    def _is_origin_allowed(self, origin_hdr: str) -> bool:
+        """Defense-in-depth `Origin` validation for `POST` and `OPTIONS` requests."""
+        origin = origin_hdr.strip()
+        if not origin:
+            return False
+        cors_cfg = (self.config.cors_allow_origin or "").strip()
+        if cors_cfg:
+            if cors_cfg == "*":
+                return True
+            return origin.lower() != "null" and origin == cors_cfg.rstrip("/")
+        if origin.lower() == "null":
+            return False
+        parsed_origin = urllib.parse.urlsplit(origin)
+        if parsed_origin.scheme.lower() not in ("http", "https"):
+            return False
+        if parsed_origin.path or parsed_origin.query or parsed_origin.fragment:
+            return False
+        hname = _host_header_name(parsed_origin.netloc)
+        if not hname:
+            return False
+        return _is_loopback_host(hname) or hname in self._allowed_host_names
 
     def _validate_read_path(self, raw: str | Path, label: str) -> str:
         s = str(raw)
@@ -890,9 +982,12 @@ class VProtServer:
             method = parts[0].upper()
             parsed = urllib.parse.urlsplit(parts[1])
             path = parsed.path
+            http_version = parts[2].strip().upper() if len(parts) >= 3 else "HTTP/1.0"
 
             headers: dict[str, str] = {}
             content_len_values: list[str] = []
+            host_values: list[str] = []
+            origin_values: list[str] = []
             for ln in lines[1:]:
                 if not ln:
                     continue
@@ -902,7 +997,48 @@ class VProtServer:
                     vl = v.strip()
                     if kl == "content-length":
                         content_len_values.append(vl)
+                    elif kl == "host":
+                        host_values.append(vl)
+                    elif kl == "origin":
+                        origin_values.append(vl)
                     headers[kl] = vl
+
+            if len(host_values) > 1:
+                self._err_total += 1
+                await self._send_json(writer, 400, {"error": "Duplicate Host headers are not allowed"})
+                return
+
+            if http_version == "HTTP/1.1" and not host_values:
+                self._err_total += 1
+                await self._send_json(writer, 400, {"error": "Missing Host header on HTTP/1.1 request"})
+                return
+
+            # DNS-rebinding guard: a loopback-bound server only answers to loopback Host names
+            # (plus --allowed-host), so a hostile page served from attacker.example cannot
+            # re-point its own domain at 127.0.0.1 and read or drive this API.
+            if self._enforce_host_header:
+                host_hdr = host_values[0] if host_values else ""
+                hname = _host_header_name(host_hdr)
+                if not (_is_loopback_host(hname) or hname in self._allowed_host_names):
+                    self._err_total += 1
+                    await self._send_json(
+                        writer,
+                        421,
+                        {"error": f"Host {host_hdr!r} not allowed; pass --allowed-host to permit it"},
+                    )
+                    return
+
+            # Defense-in-depth Origin check on POST and OPTIONS: reject non-loopback and `null`
+            # origins when --cors-allow-origin is unset (or non-matching when set and not '*').
+            if method in ("POST", "OPTIONS") and origin_values:
+                if len(origin_values) > 1 or not self._is_origin_allowed(origin_values[0]):
+                    self._err_total += 1
+                    await self._send_json(
+                        writer,
+                        403,
+                        {"error": f"Origin {origin_values[0]!r} is not allowed"},
+                    )
+                    return
 
             if method == "OPTIONS":
                 await self._send_response(writer, 204, b"", content_type="text/plain")
@@ -938,6 +1074,20 @@ class VProtServer:
                 self._err_total += 1
                 await self._send_json(writer, 401, {"error": "Unauthorized: missing or invalid Bearer token"})
                 return
+
+            # CSRF guard: browsers send text/plain, form-encoded, or body-less POSTs cross-origin
+            # without a CORS preflight. Requiring application/json forces a preflight, which this
+            # server only approves when --cors-allow-origin is set.
+            if method == "POST":
+                media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                if media_type != "application/json":
+                    self._err_total += 1
+                    await self._send_json(
+                        writer,
+                        415,
+                        {"error": "POST requests must send 'Content-Type: application/json'"},
+                    )
+                    return
 
             raw_body = b""
             if content_len > 0:
