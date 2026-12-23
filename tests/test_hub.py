@@ -23,7 +23,8 @@ def _make_fake_weights(root: Path) -> Path:
     (root / "boltzgen").mkdir(parents=True, exist_ok=True)
     for name in ("boltzgen1_diverse.cudw", "boltzgen1_ifold.cudw"):
         (root / "boltzgen" / name).write_bytes(b"CUDW")
-    (root / "boltz2").mkdir(parents=True, exist_ok=True)
+    (root / "af3am-boltz2").mkdir(parents=True, exist_ok=True)
+    (root / "af3am-boltz2" / "boltz2.int8.bin.zst").write_bytes(b"BLOB")
     (root / "alphafold").mkdir(parents=True, exist_ok=True)
     (root / "alphafold" / "params_model_1_multimer_v3.npz").write_bytes(b"NPZ")
     return root
@@ -177,7 +178,7 @@ def test_hub_boltzgen_run_and_cli_config_override(tmp_path: Path, monkeypatch, c
     assert calls[0]["num_designs"] == 8
     assert calls[0]["batch_size"] == 4
     assert calls[0]["refold"] is True
-    assert calls[0]["boltz2_weights"] == w_dir / "boltz2"
+    assert calls[0]["boltz2_weights"] == w_dir
     summary = json.loads((out_dir / "vprot_run.json").read_text())
     assert summary["engine"] == "vprot-boltzgen"
     assert summary["precision"] == "exact"

@@ -34,14 +34,23 @@ _WAVE1_NATIVE_BINARIES: tuple[str, ...] = (
 def _build_run_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="vprot run",
-        description="Unified vProt hub: run vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, or vprot-germinal-multi from one CLI or JSON/YAML config.",
+        description=(
+            "Unified vProt hub: run any vProt engine from one CLI or JSON/YAML config — "
+            "design (vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, vprot-germinal-multi), "
+            "inverse folding (vprot-mpnn, vprot-solublempnn, vprot-abmpnn, vprot-boltzif), "
+            "folding (vprot-rf2, vprot-boltz2, vprot-af2), or relaxation (vprot-relax)."
+        ),
     )
     ap.add_argument(
         "--engine",
         "-e",
         type=str,
         default=None,
-        help="Design engine: vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, or vprot-germinal-multi.",
+        help=(
+            "Engine ID: vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, "
+            "vprot-germinal-multi, vprot-mpnn, vprot-solublempnn, vprot-abmpnn, vprot-boltzif, "
+            "vprot-relax, vprot-rf2, vprot-boltz2, or vprot-af2."
+        ),
     )
     ap.add_argument(
         "--config",
@@ -65,6 +74,18 @@ def _build_run_parser() -> argparse.ArgumentParser:
     ap.add_argument("--recycles", type=int, default=None, help="Structure/trunk recycles (rfantibody=10; boltzgen=3)")
     ap.add_argument("--temp", type=float, default=None, help="Inverse-folding sampling temperature")
     ap.add_argument("--seed", type=int, default=None, help="Random seed")
+    ap.add_argument("--pdb", type=Path, default=None, help="Input PDB for inverse folding, relaxation, or RF2 folding")
+    ap.add_argument("--pdbs", type=Path, nargs="+", default=None, help="Two or more state PDBs for multi-state inverse folding")
+    ap.add_argument("--out-pdb", type=Path, default=None, help="Output PDB/CIF for relaxation or folding")
+    ap.add_argument("--num-seqs", type=int, default=None, help="Number of sequences to sample per inverse-folding request")
+    ap.add_argument("--omit", type=str, default=None, help="Amino acids to omit during inverse-folding sampling (default CX)")
+    ap.add_argument("--loops", type=str, default=None, help="CDR loop specification for single-state inverse folding")
+    ap.add_argument("--chains-to-design", type=str, default=None, help="Comma-separated chain IDs to redesign")
+    ap.add_argument("--design-positions", type=str, default=None, help="1-based binder positions/ranges (e.g. 26-36,54-61)")
+    ap.add_argument("--sequences", type=str, default=None, help="JSON file (or JSON string) of protein chains for vprot-af2/vprot-boltz2")
+    ap.add_argument("--checkpoint", type=str, default=None, help="AF2 checkpoint name (vprot-af2)")
+    ap.add_argument("--samples", type=int, default=None, help="Samples per seed (vprot-boltz2)")
+    ap.add_argument("--name", type=str, default=None, help="Output/job name (vprot-boltz2)")
 
     # vProt-RFantibody options
     rfab_grp = ap.add_argument_group("vProt-RFantibody options (--engine vprot-rfantibody)")
@@ -125,6 +146,19 @@ def _build_run_parser() -> argparse.ArgumentParser:
     germ_grp.add_argument("--n-relax", type=int, default=None, help="Number of GPU Amber99SB relax ensemble runs")
     germ_grp.add_argument("--amber-de", dest="compute_amber_dE", action="store_true", default=None, help="Compute GPU Amber99SB interaction energy ΔE")
 
+    # vProt-Relax options
+    relax_grp = ap.add_argument_group("vProt-Relax options (--engine vprot-relax)")
+    relax_grp.add_argument("--score", action="store_true", default=None, help="Also compute PyRosetta-free interface biophysics")
+    relax_grp.add_argument("--max-outer", type=int, default=None, help="Max L-BFGS outer iterations")
+    relax_grp.add_argument("--max-iterations", type=int, default=None, help="Max L-BFGS inner iterations (0 = default)")
+    relax_grp.add_argument("--tolerance", type=float, default=None, help="L-BFGS convergence tolerance")
+    relax_grp.add_argument("--relax-score-mode", type=str, choices=["best", "average"], default=None, help="Multi-run score aggregation")
+
+    # vProt-Fold options
+    fold_grp = ap.add_argument_group("Fold options (--engine vprot-rf2|vprot-af2|vprot-boltz2)")
+    fold_grp.add_argument("--out-path", type=Path, default=None, help="Output structure path (vprot-boltz2)")
+    fold_grp.add_argument("--seeds", type=int, nargs="+", default=None, help="Model seeds (vprot-boltz2)")
+
     return ap
 
 
@@ -148,7 +182,8 @@ def _run_hub_cli(argv: list[str]) -> int:
     engine = args.engine or cfg.pop("engine", None)
     if not engine:
         ap.error(
-            "Provide --engine (vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, vprot-germinal-multi) "
+            "Provide --engine (vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, vprot-germinal-multi, "
+            "vprot-mpnn, vprot-solublempnn, vprot-abmpnn, vprot-boltzif, vprot-relax, vprot-rf2, vprot-boltz2, vprot-af2) "
             "or set 'engine' in --config."
         )
     canonical_engine = normalize_engine_name(str(engine))
@@ -226,6 +261,28 @@ def _run_hub_cli(argv: list[str]) -> int:
         "abmpnn_weights": args.abmpnn_weights,
         "n_relax": args.n_relax,
         "compute_amber_dE": args.compute_amber_dE,
+        # Inverse folding (MPNN family / BoltzIF)
+        "pdb": args.pdb,
+        "pdbs": args.pdbs,
+        "num_seqs": args.num_seqs,
+        "omit": args.omit,
+        "loops": args.loops,
+        "chains_to_design": args.chains_to_design,
+        "design_positions": args.design_positions,
+        # Relax
+        "out_pdb": args.out_pdb,
+        "score": args.score,
+        "max_outer": args.max_outer,
+        "max_iterations": args.max_iterations,
+        "tolerance": args.tolerance,
+        "relax_score_mode": args.relax_score_mode,
+        # Fold
+        "sequences": args.sequences,
+        "checkpoint": args.checkpoint,
+        "samples": args.samples,
+        "name": args.name,
+        "out_path": args.out_path,
+        "seeds": args.seeds,
     }
     for k, v in cli_overrides.items():
         if v is not None:

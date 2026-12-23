@@ -2,7 +2,7 @@
 
 ## Unified Hub (`vprot run` & Python API)
 
-Run any native engine (`vprot-rfantibody`, `vprot-boltzgen`, `vprot-bindcraft2`, `vprot-germinal`, `vprot-germinal-multi`) from a single CLI or Python API with automatic weight discovery, `--fast` default / `--exact` opt-in precision, `--dry-run`, JSON/YAML job configs, and normalized `vprot_run.json` output summaries:
+Run any native engine from a single CLI or Python API with automatic weight discovery, `--fast` default / `--exact` opt-in precision, `--dry-run`, JSON/YAML job configs, and normalized `vprot_run.json` output summaries. Supported engines cover design (`vprot-rfantibody`, `vprot-boltzgen`, `vprot-bindcraft2`, `vprot-germinal`, `vprot-germinal-multi`), inverse folding (`vprot-mpnn`, `vprot-solublempnn`, `vprot-abmpnn`, `vprot-boltzif`), folding (`vprot-rf2`, `vprot-boltz2`, `vprot-af2`), and relaxation (`vprot-relax`):
 
 ```bash
 # Inspect registered engines and binary/weight readiness
@@ -33,6 +33,18 @@ vprot run --engine vprot-germinal-multi \
 
 # Standalone native GPU Amber99SB relaxation + PyRosetta-free interface scoring
 vprot relax --pdb complex.pdb --out complex_relaxed.pdb --score --amber-de
+
+# Inverse folding through the same unified Hub
+vprot run --engine vprot-mpnn --pdb vhh.pdb --num-seqs 8 --temp 0.1 --out-dir out_mpnn
+vprot run --engine vprot-abmpnn --pdbs wt.pdb mut.pdb --binder-chain B \
+  --design-positions 26-36,54-61 --num-seqs 8 --out-dir out_abmpnn
+vprot run --engine vprot-boltzif --fixture fixtures/boltzgen_3ivq --M 1600 --N 176 --out-dir out_if
+
+# Folding and relaxation through the same unified Hub
+vprot run --engine vprot-rf2 --pdb complex.pdb --recycles 10 --out-pdb rf2_fold.pdb --out-dir out_rf2
+vprot run --engine vprot-boltz2 --sequences chains.json --out-pdb fold.cif --out-dir out_b2
+vprot run --engine vprot-af2 --sequences chains.json --out-pdb af2_fold.pdb --out-dir out_af2
+vprot run --engine vprot-relax --pdb complex.pdb --out-pdb relaxed.pdb --score --out-dir out_relax
 ```
 
 From Python:

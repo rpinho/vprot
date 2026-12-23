@@ -2,12 +2,29 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Iterator
+
+
+_LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
+
+
+def _is_loopback_host(host: str | None) -> bool:
+    """True for `localhost`-style names and any 127.0.0.0/8 or ::1 literal."""
+    if not host:
+        return False
+    h = host.strip("[]").rstrip(".").lower()
+    if h in _LOOPBACK_NAMES or h.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 
 class VProtClientError(RuntimeError):
@@ -42,6 +59,13 @@ class VProtClient:
         self.base_url = base_url.rstrip("/")
         self.timeout_s = float(timeout_s)
         self.api_key = api_key
+        # A local `vprot serve` must never be reached through HTTP(S)_PROXY: cluster login
+        # nodes often export a proxy without NO_PROXY, which breaks or leaks loopback calls.
+        # `stream_post` already connects directly, so this keeps both paths consistent.
+        if _is_loopback_host(parsed.hostname):
+            self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        else:
+            self._opener = urllib.request.build_opener()
 
     def __enter__(self) -> VProtClient:
         return self
@@ -70,7 +94,7 @@ class VProtClient:
         data = json.dumps(payload, allow_nan=False).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, headers=self._headers(), method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
+            with self._opener.open(req, timeout=timeout_s or self.timeout_s) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
@@ -160,7 +184,7 @@ class VProtClient:
         url = f"{self.base_url}/metrics"
         req = urllib.request.Request(url, headers=self._headers(accept="text/plain"), method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            with self._opener.open(req, timeout=self.timeout_s) as resp:
                 return resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode("utf-8", errors="replace")

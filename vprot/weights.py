@@ -82,8 +82,8 @@ WEIGHT_REGISTRY: tuple[WeightSpec, ...] = (
     WeightSpec(
         id="rf2_ab",
         description="RF2_Ab antibody structure predictor",
-        engines=("vprot-rfantibody",),
-        required_for=("vprot-rfantibody",),
+        engines=("vprot-rfantibody", "vprot-rf2"),
+        required_for=("vprot-rfantibody", "vprot-rf2"),
         target_relpath="rfantibody/rf2_ab.cudw",
         raw_relpath="rfantibody/RF2_ab.pt",
         url="https://files.ipd.uw.edu/pub/RFantibody/RF2_ab.pt",
@@ -110,8 +110,8 @@ WEIGHT_REGISTRY: tuple[WeightSpec, ...] = (
     WeightSpec(
         id="boltzgen1_ifold",
         description="BoltzIF all-atom inverse folding",
-        engines=("vprot-boltzgen", "vprot-mpnn"),
-        required_for=("vprot-boltzgen",),
+        engines=("vprot-boltzgen", "vprot-mpnn", "vprot-boltzif"),
+        required_for=("vprot-boltzgen", "vprot-boltzif"),
         target_relpath="boltzgen/boltzgen1_ifold.cudw",
         raw_relpath="boltzgen/boltzgen1_ifold.ckpt",
         url="https://huggingface.co/boltzgen/boltzgen-1/resolve/main/boltzgen1_ifold.ckpt",
@@ -168,8 +168,8 @@ WEIGHT_REGISTRY: tuple[WeightSpec, ...] = (
     WeightSpec(
         id="abmpnn",
         description="AbMPNN antibody-finetuned inverse folding (vProt-Germinal / vProt-Germinal-Multi)",
-        engines=("vprot-germinal", "vprot-germinal-multi", "vprot-mpnn"),
-        required_for=("vprot-germinal", "vprot-germinal-multi"),
+        engines=("vprot-germinal", "vprot-germinal-multi", "vprot-mpnn", "vprot-abmpnn"),
+        required_for=("vprot-germinal", "vprot-germinal-multi", "vprot-abmpnn"),
         target_relpath="germinal/abmpnn.cudw",
         raw_relpath="germinal/abmpnn.pkl",
         local_source="third_party/germinal/colabdesign/colabdesign/mpnn/weights_abmpnn/abmpnn.pkl",
@@ -179,6 +179,34 @@ WEIGHT_REGISTRY: tuple[WeightSpec, ...] = (
         approx_size_mb=7,
         license_note="CC BY 4.0 (OPIG AbMPNN, Zenodo 8164693)",
         license_url="https://doi.org/10.5281/zenodo.8164693",
+    ),
+    WeightSpec(
+        id="solublempnn",
+        description="SolubleMPNN v_48_020 soluble-protein inverse folding",
+        engines=("vprot-solublempnn", "vprot-boltzgen"),
+        required_for=("vprot-solublempnn",),
+        target_relpath="boltzgen/solublempnn_v48_020.cudw",
+        raw_relpath="boltzgen/solublempnn_v_48_020.pt",
+        url="https://raw.githubusercontent.com/dauparas/ProteinMPNN/main/soluble_model_weights/v_48_020.pt",
+        packer="mpnn",
+        needs_torch=True,
+        approx_size_mb=7,
+        license_note="MIT (ProteinMPNN)",
+        license_url="https://github.com/dauparas/ProteinMPNN/blob/main/LICENSE",
+    ),
+    WeightSpec(
+        id="boltz2",
+        description="Boltz-2 int8 weight blob consumed by cf-af3 --model=boltz2 (sokrypton/af3-any-model format)",
+        engines=("vprot-boltz2", "vprot-boltzgen", "vprot-germinal"),
+        required_for=("vprot-boltz2",),
+        target_relpath="af3am-boltz2/boltz2.int8.bin.zst",
+        raw_relpath=None,
+        url="https://huggingface.co/sokrypton/af3-any-model/resolve/ba282d31e471ec044458e8653dcbbe22150ff346/boltz2/boltz2.int8.bin.zst",
+        packer="af3_blob",
+        needs_torch=False,
+        approx_size_mb=465,
+        license_note="MIT (Boltz-2 weights; int8 blob via sokrypton/af3-any-model)",
+        license_url="https://github.com/jwohlwend/boltz/blob/main/LICENSE",
     ),
     # ------------------------------------------------------------------
     # Wave 1 native C++/CUDA pLMs, inverse folding, and RFdiffusion v1
@@ -484,9 +512,9 @@ WEIGHT_REGISTRY: tuple[WeightSpec, ...] = (
     # ------------------------------------------------------------------
     WeightSpec(
         id="cf_boltz2",
-        description="Boltz-2 int8 checkpoint for cf-af3 (vprot-boltz2)",
+        description="Boltz-2 int8 checkpoint for cf-af3 via fetch-weights (optional mirror for vprot-boltz2)",
         engines=("vprot-boltz2",),
-        required_for=("vprot-boltz2",),
+        required_for=(),
         target_relpath="localfold/af3am-boltz2",
         raw_relpath=None,
         url="https://huggingface.co/sokrypton/af3-any-model/resolve/ba282d31e471ec044458e8653dcbbe22150ff346/boltz2/boltz2.int8.bin.zst",
@@ -984,6 +1012,14 @@ def pack_weight(spec: WeightSpec, raw_path: Path, target_path: Path) -> None:
         target_path.parent.mkdir(parents=True, exist_ok=True)
         if raw_path.resolve() != target_path.resolve():
             shutil.copy2(raw_path, target_path)
+    elif spec.packer == "af3_blob":
+        # colabfold-cpp's fetch.h records the pinned source URL beside the blob
+        # (``<dest>/.source``) and refetches when it differs. Mirror that layout so
+        # ``cf-af3 --model=boltz2`` accepts our downloaded blob as current.
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        if raw_path.resolve() != target_path.resolve():
+            shutil.copy2(raw_path, target_path)
+        (target_path.parent / ".source").write_text(spec.url, encoding="utf-8")
     else:
         raise ValueError(f"Unknown weight packer: {spec.packer!r}")
 
@@ -1112,7 +1148,11 @@ def weights_cli_main(argv: list[str] | None = None) -> int:
         "-e",
         type=str,
         default="all",
-        help="Filter by engine (vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, vprot-germinal-multi, vprot-mpnn, or all)",
+        help=(
+            "Filter by engine (vprot-rfantibody, vprot-boltzgen, vprot-bindcraft2, vprot-germinal, "
+            "vprot-germinal-multi, vprot-mpnn, vprot-solublempnn, vprot-abmpnn, vprot-boltzif, "
+            "vprot-relax, vprot-rf2, vprot-boltz2, vprot-af2, or all)"
+        ),
     )
     p_stat.add_argument("--weights-dir", type=Path, default=None, help="Root weights directory (default: weights/ or $VPROT_WEIGHTS_DIR)")
     p_stat.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
