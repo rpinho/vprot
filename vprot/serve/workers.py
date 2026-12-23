@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 from vprot.design.boltzgen.refold_bridge import Boltz2RefoldServer, build_af3_job_spec
 from vprot.design.boltzgen.runner import find_colabfold_cuda_binary
-from vprot.hub import resolve_weight_path
+from vprot.hub import resolve_boltz2_weights_root, resolve_weight_path
 from vprot.design.rfantibody.runner import find_native_binary
 from vprot.runtime import native_library_env
 
@@ -612,14 +612,7 @@ def build_default_worker_factory(
             return JsonStdioWorker("vprot-boltzgen", cmd)
 
         if model_name == "vprot-boltz2":
-            b2_w = resolve_weight_path(
-                None,
-                ("boltz2", "boltzgen/boltz2"),
-                weights_dir=wdir,
-                label="Boltz-2 weights directory",
-                expect_dir=True,
-                required=False,
-            )
+            b2_w = resolve_boltz2_weights_root(None, weights_dir=wdir, required=False)
             return Boltz2Worker(
                 weights_dir=b2_w,
                 exact_fp32=(precision == "exact"),

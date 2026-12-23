@@ -20,11 +20,14 @@ All engines support `--fast` (default Tensor Core / MPS) and `--exact` (strict F
 | Engine ID | Upstream Reference | Verified Highlights |
 |---|---|---|
 | **`vprot-rfantibody`** | [RFantibody](https://github.com/RosettaCommons/RFantibody) | Zero-DGL resident 3-stage pipeline (`0.00018 Å` FP32 parity, `2.87×` `--fast`, `2.58×` lower VRAM) |
-| **`vprot-mpnn` / `vprot-abmpnn` / `vprot-boltzif`** | ProteinMPNN / AbMPNN / BoltzIF | Bit-exact FP32 (`0.0` greedy), up to `9,444 seq/s` CUDA / `1,523 seq/s` Metal |
+| **`vprot-mpnn` / `vprot-solublempnn` / `vprot-abmpnn` / `vprot-boltzif`** | ProteinMPNN / SolubleMPNN / AbMPNN / BoltzIF | Inverse folding, single- and tied multi-state; bit-exact FP32 (`0.0` greedy), up to `9,444 seq/s` CUDA / `1,523 seq/s` Metal |
 | **`vprot-boltzgen`** | [BoltzGen](https://github.com/HannesStark/boltzgen) | Lossless FP32 (`0.00029 Å`), `4.93×` trunk, `6.75×` EDM (`1,831 designs/min` at `B=16`) |
 | **`vprot-bindcraft2`** | [BindCraft2](https://github.com/PacesaLab/BindCraft2) | Differentiable AF2 `_core` + resident `vprot-af2` (54-test CUDA gate; Metal FP32 grad `cos = 1.000000`) |
 | **`vprot-germinal`** & **`vprot-germinal-multi`** | [Germinal](https://github.com/SantiagoMille/germinal) & [Germinal-multi](https://github.com/twidatalla/germinal-multi) | 100% PyRosetta-free single/multi-target design (`3.41×–4.67×` vs JAX, `13.2×` `vprot-abmpnn`) |
 | **`vprot-relax`** | `colabfold-cuda` / `colabfold-metal` | Zero-dependency GPU Amber99SB relaxer (`93 ms` GPU / `102 ms` HTTP CUDA, `256 ms` Metal, `0` violations) |
+| **`vprot-rf2` / `vprot-boltz2` / `vprot-af2`** | RF2_Ab / [Boltz-2](https://github.com/jwohlwend/boltz) / AlphaFold2 | Folding engines exposed through the same Hub: native RF2_Ab, resident `cf-af3 --model=boltz2`, and resident `cf-af2` |
+
+Every row above is available through **`vprot serve`** and the unified Hub **`vprot run --engine <id>`** (plus `vprot engines`, `vprot weights setup --engine <id>`, and the Python `vprot.run` API).
 
 ## Benchmarks at a Glance
 

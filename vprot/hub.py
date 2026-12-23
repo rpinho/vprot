@@ -1,4 +1,4 @@
-"""Unified vProt Hub: single Python & CLI interface across all native GPU design engines.
+"""Unified vProt Hub: single Python & CLI interface across all native GPU model engines.
 
 Supported engines (strict `vprot-*` identifiers):
   - ``vprot-rfantibody``:     Zero-DGL resident 3-stage RFdiffusion_Ab -> ProteinMPNN -> RF2_Ab
@@ -6,6 +6,14 @@ Supported engines (strict `vprot-*` identifiers):
   - ``vprot-bindcraft2``:     Differentiable AF2-Multimer/PTM hallucination + resident cf-af2 refolding
   - ``vprot-germinal``:       PyRosetta-free single-target antibody hallucination + AbMPNN + vprot-relax
   - ``vprot-germinal-multi``: PyRosetta-free simultaneous K-target antibody co-optimization
+  - ``vprot-mpnn``:           ProteinMPNN inverse folding (single- or multi-state)
+  - ``vprot-solublempnn``:    SolubleMPNN inverse folding
+  - ``vprot-abmpnn``:         AbMPNN antibody inverse folding (tied multi-state)
+  - ``vprot-boltzif``:        BoltzIF all-atom inverse folding
+  - ``vprot-relax``:          GPU Amber99SB relaxation + optional biophysical scoring
+  - ``vprot-rf2``:            Zero-DGL RF2_Ab structure prediction
+  - ``vprot-boltz2``:         Boltz-2 structure prediction via resident cf-af3
+  - ``vprot-af2``:            AlphaFold2/AlphaFold-Multimer prediction via resident cf-af2
 
 All engines default to ``precision="fast"`` (Tensor-Core / MPS accelerated) and support
 ``precision="exact"`` (strict IEEE FP32).
@@ -16,9 +24,11 @@ from __future__ import annotations
 import csv
 import json
 import os
+import select
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -448,14 +458,10 @@ def _run_boltzgen(
     )
     w_b2: Path | None = None
     if refold:
-        w_b2 = resolve_weight_path(
+        w_b2 = resolve_boltz2_weights_root(
             boltz2_weights,
-            ("boltz2", "boltzgen/boltz2"),
             weights_dir=weights_dir,
-            label="Boltz-2 weights directory",
-            expect_dir=True,
             required=not dry_run,
-            hint="Pass --boltz2-weights <dir> containing Boltz-2 checkpoints for cf-af3.",
         )
 
     if not dry_run:
@@ -763,12 +769,9 @@ def _run_germinal_common(
     )
     w_b2: Path | None = None
     if refold_backend == "boltz2":
-        w_b2 = resolve_weight_path(
+        w_b2 = resolve_boltz2_weights_root(
             boltz2_weights,
-            ("boltz2", "boltzgen/boltz2"),
             weights_dir=weights_dir,
-            label="Boltz-2 weights directory",
-            expect_dir=True,
             required=not dry_run,
         )
 
@@ -928,6 +931,948 @@ def _run_germinal_multi(**kwargs: Any) -> DesignResult:
 
 
 # ---------------------------------------------------------------------------
+# Inverse Folding, Relaxation & Folding Model Adapters
+# ---------------------------------------------------------------------------
+
+
+def _require_native_binary(name: str, *, dry_run: bool) -> Path | None:
+    """Resolve a native binary, tolerating absence during ``dry_run`` planning."""
+    binary = find_native_binary(name)
+    if binary is None and not dry_run:
+        raise FileNotFoundError(
+            f"Native binary '{name}' not found. Build with `cmake -S . -B build && cmake --build build -j` "
+            "or run `vprot fetch --all`."
+        )
+    return binary
+
+
+def _run_native_daemon(
+    cmd: list[str],
+    request: dict[str, Any],
+    *,
+    timeout_s: float = 600.0,
+) -> dict[str, Any]:
+    """Run a one-shot request against a JSON-over-stdio resident native daemon.
+
+    The daemons speak newline-delimited JSON: they print an ``{"event":"ready"}``
+    banner on startup, answer each request with a matching ``id``, and exit on
+    ``{"op":"quit"}``. This lets the unified Hub reuse the resident engines
+    without duplicating their protocol logic.
+    """
+    from vprot.runtime import native_library_env
+
+    err_file = tempfile.TemporaryFile(mode="w+b")
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=err_file,
+        bufsize=0,
+        env=native_library_env(),
+    )
+    assert proc.stdout is not None and proc.stdin is not None
+    out_fd = proc.stdout.fileno()
+    buffer = bytearray()
+    kill_now = False
+
+    def _stderr_text() -> str:
+        try:
+            err_file.seek(0)
+            return err_file.read().decode("utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def _readline(deadline: float) -> str | None:
+        while True:
+            nl = buffer.find(b"\n")
+            if nl != -1:
+                line = bytes(buffer[:nl])
+                del buffer[: nl + 1]
+                return line.decode("utf-8", errors="replace").rstrip("\r")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                raise TimeoutError
+            ready, _, _ = select.select([out_fd], [], [], min(remaining, 0.25))
+            if not ready:
+                continue
+            chunk = os.read(out_fd, 65536)
+            if not chunk:
+                if buffer:
+                    line = bytes(buffer)
+                    buffer.clear()
+                    return line.decode("utf-8", errors="replace").rstrip("\r")
+                return None
+            buffer.extend(chunk)
+
+    try:
+        try:
+            ready_line = _readline(time.monotonic() + timeout_s)
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"Resident daemon timed out after {timeout_s:.1f}s waiting for ready banner: {' '.join(cmd)}"
+            ) from exc
+        if not ready_line:
+            raise RuntimeError(
+                f"Resident daemon exited before ready: {' '.join(cmd)}\n{_stderr_text()}"
+            )
+        try:
+            ready = json.loads(ready_line)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Resident daemon emitted non-JSON banner: {ready_line!r}") from exc
+        if ready.get("event") != "ready":
+            raise RuntimeError(f"Unexpected startup banner from resident daemon: {ready}")
+
+        req = dict(request)
+        req_id = str(req.setdefault("id", "hub-1"))
+        proc.stdin.write((json.dumps(req, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+
+        try:
+            reply_line = _readline(time.monotonic() + timeout_s)
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"Resident daemon timed out after {timeout_s:.1f}s on op={req.get('op')!r}: {' '.join(cmd)}"
+            ) from exc
+        if not reply_line:
+            raise RuntimeError(
+                f"Resident daemon exited during op={req.get('op')!r}: {' '.join(cmd)}\n{_stderr_text()}"
+            )
+        reply = json.loads(reply_line)
+        if reply.get("id") != req_id:
+            raise RuntimeError(
+                f"Resident daemon reply id mismatch: expected {req_id!r}, got {reply.get('id')!r}"
+            )
+        if not reply.get("ok", False):
+            raise RuntimeError(str(reply.get("error", "Resident daemon returned ok=false")))
+        try:
+            proc.stdin.write((json.dumps({"id": "quit", "op": "quit"}) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+        return reply
+    except TimeoutError:
+        kill_now = True
+        raise
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        if kill_now and proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+        err_file.close()
+
+
+def _normalize_sequences(sequences: Any) -> list[dict[str, Any]]:
+    """Accept sequence strings or chain dicts and return AF3/Boltz job-style chain records."""
+    if sequences is None:
+        return []
+    if isinstance(sequences, (str, Path)):
+        path = Path(sequences)
+        if path.suffix.lower() == ".json" and path.is_file():
+            sequences = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            sequences = json.loads(str(sequences))
+    if not isinstance(sequences, (list, tuple)) or not sequences:
+        raise ValueError("sequences must be a non-empty list of strings or {'id', 'sequence'} dicts")
+    chains: list[dict[str, Any]] = []
+    for idx, item in enumerate(sequences):
+        if isinstance(item, str):
+            chains.append({"id": chr(ord("A") + idx), "sequence": item})
+        elif isinstance(item, dict) and item.get("sequence"):
+            entry = dict(item)
+            entry.setdefault("id", chr(ord("A") + idx))
+            chains.append(entry)
+        else:
+            raise ValueError(f"Invalid sequence entry at index {idx}: {item!r}")
+    return chains
+
+
+BOLTZ2_BLOB_RELPATH = "af3am-boltz2/boltz2.int8.bin.zst"
+
+
+def resolve_boltz2_weights_root(
+    explicit: Path | str | None = None,
+    *,
+    weights_dir: Path | str | None = None,
+    required: bool = True,
+) -> Path | None:
+    """Resolve the ``--weights-dir`` root containing cf-af3's Boltz-2 int8 blob.
+
+    ``cf-af3 --model=boltz2`` loads the pinned int8 blob from
+    ``<weights-dir>/af3am-boltz2/boltz2.int8.bin.zst`` (see colabfold-cpp
+    ``featurise/fetch.h``). This returns the root directory to pass as
+    ``--weights-dir`` rather than the individual file.
+    """
+    if explicit is not None:
+        p = Path(explicit)
+        if p.is_file():
+            return p.parent.parent if p.parent.name == "af3am-boltz2" else p.parent
+        if p.is_dir():
+            # Accept either the weights root or the af3am-boltz2 directory itself.
+            if p.name == "af3am-boltz2" or (p / "boltz2.int8.bin.zst").is_file():
+                return p.parent
+            return p
+        if required:
+            raise FileNotFoundError(f"Boltz-2 weights directory not found: {p}")
+        return None
+
+    for root in _candidate_weight_roots(weights_dir):
+        if (root / BOLTZ2_BLOB_RELPATH).is_file():
+            return root
+    if required:
+        searched = ", ".join(str(r / BOLTZ2_BLOB_RELPATH) for r in _candidate_weight_roots(weights_dir)[:3])
+        raise FileNotFoundError(
+            f"Boltz-2 int8 blob not found (searched: {searched}). "
+            "Run `vprot weights setup --engine vprot-boltz2`."
+        )
+    return None
+
+
+def _mpnn_weight_spec(engine: str) -> tuple[tuple[str, ...], str, str]:
+    """Return (candidate relpaths, human label, setup hint) for an MPNN-family engine."""
+    if engine == "vprot-solublempnn":
+        return (
+            ("boltzgen/solublempnn_v48_020.cudw", "solublempnn/solublempnn_v48_020.cudw", "solublempnn_v48_020.cudw"),
+            "SolubleMPNN weights",
+            "Run `vprot weights setup --engine vprot-solublempnn`.",
+        )
+    if engine == "vprot-abmpnn":
+        return (
+            ("germinal/abmpnn.cudw", "abmpnn.cudw", "rfantibody/proteinmpnn_v48_020.cudw"),
+            "AbMPNN weights",
+            "Run `vprot weights setup --engine vprot-abmpnn`.",
+        )
+    return (
+        ("rfantibody/proteinmpnn_v48_020.cudw", "proteinmpnn_v48_020.cudw"),
+        "ProteinMPNN weights",
+        "Run `vprot weights setup --engine vprot-mpnn`.",
+    )
+
+
+def _make_mpnn_runner(engine_name: str) -> Callable[..., DesignResult]:
+    def _run_mpnn(
+        *,
+        out_dir: Path,
+        precision: str,
+        weights_dir: Path | None,
+        dry_run: bool,
+        pdb: Path | str | None = None,
+        pdbs: list[Path | str] | None = None,
+        design_positions: str | None = None,
+        binder_chain: str = "B",
+        loops: str | None = None,
+        chains_to_design: str | None = None,
+        weights: Path | str | None = None,
+        mpnn_weights: Path | str | None = None,
+        num_seqs: int = 8,
+        temp: float = 0.1,
+        omit: str = "CX",
+        seed: int = 42,
+        greedy: bool | None = None,
+        extra_args: list[str] | None = None,
+        **unknown: Any,
+    ) -> DesignResult:
+        if unknown:
+            raise ValueError(f"Unsupported {engine_name} options: {', '.join(sorted(unknown.keys()))}")
+        if extra_args:
+            raise ValueError(f"Unified {engine_name} run does not accept raw extra_args ({extra_args}).")
+        if num_seqs < 1 or num_seqs > 512:
+            raise ValueError(f"num_seqs must be in [1, 512], got {num_seqs}")
+        if greedy is False and temp <= 0.0:
+            raise ValueError(f"temp must be > 0 when greedy is false, got {temp}")
+
+        if pdbs and pdb:
+            raise ValueError(f"Provide either --pdb or --pdbs for {engine_name}, not both.")
+        if not pdbs and not pdb:
+            raise ValueError(f"{engine_name} requires --pdb <file.pdb> or --pdbs <state1.pdb> <state2.pdb> ...")
+        if pdbs and not design_positions:
+            raise ValueError(f"{engine_name} multi-state design requires --design-positions.")
+
+        binary = _require_native_binary("vprot-mpnn", dry_run=dry_run)
+        rel_candidates, label, hint = _mpnn_weight_spec(engine_name)
+        w_mpnn = resolve_weight_path(
+            mpnn_weights if mpnn_weights is not None else weights,
+            rel_candidates,
+            weights_dir=weights_dir,
+            label=label,
+            required=not dry_run,
+            hint=hint,
+        )
+
+        cmd = [
+            str(binary) if binary is not None else "vprot-mpnn",
+            "serve",
+            "--weights",
+            str(w_mpnn or f"weights/{rel_candidates[0]}"),
+            "--model-name",
+            engine_name,
+        ]
+
+        if pdbs:
+            state_list = [str(p) for p in pdbs]
+            req: dict[str, Any] = {
+                "op": "multistate",
+                "pdbs": state_list,
+                "design_positions": str(design_positions),
+                "binder_chain": str(binder_chain),
+                "num_seqs": int(num_seqs),
+                "temp": float(temp),
+                "omit": str(omit),
+                "seed": int(seed),
+            }
+            if greedy is not None:
+                req["greedy"] = bool(greedy)
+            mode = "multistate"
+        else:
+            req = {
+                "op": "design",
+                "pdb_path": str(pdb),
+                "num_seqs": int(num_seqs),
+                "temp": float(temp),
+                "omit": str(omit),
+                "seed": int(seed),
+            }
+            if loops:
+                req["loops"] = str(loops)
+            if chains_to_design:
+                req["chains_to_design"] = str(chains_to_design)
+            if design_positions:
+                req["design_positions"] = str(design_positions)
+                req["binder_chain"] = str(binder_chain)
+            if greedy is not None:
+                req["greedy"] = bool(greedy)
+            mode = "design"
+
+        if dry_run:
+            return DesignResult(
+                engine=engine_name,
+                out_dir=out_dir,
+                precision=precision,
+                exit_code=0,
+                elapsed_sec=0.0,
+                command=cmd,
+                dry_run=True,
+                artifacts={"designs_json": str(out_dir / "designs.json")},
+                metadata={"mode": mode, "request": req},
+            )
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        t0 = time.perf_counter()
+        reply = _run_native_daemon(cmd, req)
+        elapsed = time.perf_counter() - t0
+        designs_path = out_dir / "designs.json"
+        payload = {k: v for k, v in reply.items() if k not in ("id",)}
+        designs_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        candidates: list[dict[str, Any]] = []
+        for idx, row in enumerate(reply.get("sequences", [])):
+            if not isinstance(row, dict):
+                continue
+            scores: dict[str, Any] = {}
+            for key in ("score", "seqid"):
+                if isinstance(row.get(key), (int, float)):
+                    scores[key] = float(row[key])
+            if isinstance(row.get("state_scores"), list):
+                scores["state_scores"] = list(row["state_scores"])
+            candidates.append(
+                {
+                    "design_id": f"{engine_name}_s{row.get('sample', idx)}",
+                    "sequence": row.get("seq", ""),
+                    "scores": scores,
+                    "mode": mode,
+                }
+            )
+        res = DesignResult(
+            engine=engine_name,
+            out_dir=out_dir,
+            precision=precision,
+            exit_code=0,
+            elapsed_sec=elapsed,
+            command=cmd,
+            artifacts={"designs_json": str(designs_path)},
+            candidates=candidates,
+            metadata={
+                "mode": mode,
+                "num_seqs": num_seqs,
+                "temperature": temp,
+                "L": reply.get("L"),
+                "elapsed_ms": reply.get("elapsed_ms"),
+                "native_seq": reply.get("native_seq"),
+            },
+        )
+        res.write_summary()
+        return res
+
+    return _run_mpnn
+
+
+def _run_boltzif(
+    *,
+    out_dir: Path,
+    precision: str,
+    weights_dir: Path | None,
+    dry_run: bool,
+    fixture: Path | str | None = None,
+    M: int | None = None,
+    N: int | None = None,
+    weights: Path | str | None = None,
+    if_weights: Path | str | None = None,
+    num_seqs: int = 8,
+    temp: float = 0.1,
+    greedy: bool | None = None,
+    seed: int = 42,
+    extra_args: list[str] | None = None,
+    **unknown: Any,
+) -> DesignResult:
+    if unknown:
+        raise ValueError(f"Unsupported vprot-boltzif options: {', '.join(sorted(unknown.keys()))}")
+    if extra_args:
+        raise ValueError("Unified vprot-boltzif run does not accept raw extra_args.")
+    if fixture is None:
+        raise ValueError("vprot-boltzif requires --fixture <dir>.")
+    if M is None or M <= 0 or M % 32 != 0:
+        raise ValueError(f"vprot-boltzif requires --M > 0 (multiple of 32), got {M}")
+    if N is None or N <= 0:
+        raise ValueError(f"vprot-boltzif requires --N > 0, got {N}")
+    if num_seqs < 1 or num_seqs > 512:
+        raise ValueError(f"num_seqs must be in [1, 512], got {num_seqs}")
+
+    binary = _require_native_binary("vprot-boltzif", dry_run=dry_run)
+    w_if = resolve_weight_path(
+        if_weights if if_weights is not None else weights,
+        ("boltzgen/boltzgen1_ifold.cudw", "boltzgen1_ifold.cudw"),
+        weights_dir=weights_dir,
+        label="BoltzIF weights",
+        required=not dry_run,
+        hint="Run `vprot weights setup --engine vprot-boltzif` or `--engine vprot-boltzgen`.",
+    )
+    cmd = [
+        str(binary) if binary is not None else "vprot-boltzif",
+        "serve",
+        "--weights",
+        str(w_if or "weights/boltzgen/boltzgen1_ifold.cudw"),
+    ]
+    eff_greedy = bool(greedy) if greedy is not None else temp <= 1e-5
+    req: dict[str, Any] = {
+        "op": "ifold",
+        "fixture_dir": str(fixture),
+        "M": int(M),
+        "N": int(N),
+        "num_seqs": int(num_seqs),
+        "temp": float(temp),
+        "greedy": eff_greedy,
+        "seed": int(seed),
+    }
+
+    if dry_run:
+        return DesignResult(
+            engine="vprot-boltzif",
+            out_dir=out_dir,
+            precision=precision,
+            exit_code=0,
+            elapsed_sec=0.0,
+            command=cmd,
+            dry_run=True,
+            artifacts={"designs_json": str(out_dir / "designs.json")},
+            metadata={"request": req},
+        )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    reply = _run_native_daemon(cmd, req)
+    elapsed = time.perf_counter() - t0
+    designs_path = out_dir / "designs.json"
+    payload = {k: v for k, v in reply.items() if k not in ("id",)}
+    designs_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    candidates = [
+        {
+            "design_id": f"boltzif_s{row.get('sample', idx)}",
+            "sequence": row.get("seq", ""),
+            "scores": {},
+        }
+        for idx, row in enumerate(reply.get("sequences", []))
+        if isinstance(row, dict)
+    ]
+    res = DesignResult(
+        engine="vprot-boltzif",
+        out_dir=out_dir,
+        precision=precision,
+        exit_code=0,
+        elapsed_sec=elapsed,
+        command=cmd,
+        artifacts={"designs_json": str(designs_path)},
+        candidates=candidates,
+        metadata={
+            "M": M,
+            "N": N,
+            "num_seqs": num_seqs,
+            "temperature": temp,
+            "greedy": eff_greedy,
+            "elapsed_ms": reply.get("elapsed_ms"),
+        },
+    )
+    res.write_summary()
+    return res
+
+
+def _run_relax(
+    *,
+    out_dir: Path,
+    precision: str,
+    weights_dir: Path | None,
+    dry_run: bool,
+    pdb: Path | str | None = None,
+    out_pdb: Path | str | None = None,
+    n_relax: int = 1,
+    seed: int = 0,
+    score: bool = False,
+    target_chain: str = "A",
+    binder_chain: str = "B",
+    amber_de: bool = False,
+    compute_amber_dE: bool | None = None,
+    max_outer: int = 3,
+    max_iterations: int = 0,
+    tolerance: float = 9.99976,
+    relax_score_mode: str = "best",
+    extra_args: list[str] | None = None,
+    **unknown: Any,
+) -> DesignResult:
+    if unknown:
+        raise ValueError(f"Unsupported vprot-relax options: {', '.join(sorted(unknown.keys()))}")
+    if extra_args:
+        raise ValueError("Unified vprot-relax run does not accept raw extra_args.")
+    if precision != "fast":
+        raise ValueError("vprot-relax supports only precision='fast'; --exact is not supported.")
+    if pdb is None:
+        raise ValueError("vprot-relax requires --pdb <input.pdb>.")
+    if n_relax < 1:
+        raise ValueError(f"n_relax must be >= 1, got {n_relax}")
+    eff_amber_de = bool(compute_amber_dE) if compute_amber_dE is not None else bool(amber_de)
+    if eff_amber_de and not score:
+        raise ValueError("vprot-relax --amber-de requires --score.")
+
+    from vprot.design.relax.biophysics import find_relax_binary
+
+    relax_bin = find_relax_binary()
+    if relax_bin is None and not dry_run:
+        raise FileNotFoundError(
+            "Native binary 'vprot-relax' not found. Build with `cmake --build build --target vprot-relax`."
+        )
+    target_out = Path(out_pdb) if out_pdb is not None else (out_dir / "relaxed.pdb")
+    cmd = [
+        str(relax_bin) if relax_bin is not None else "vprot-relax",
+        f"--pdb={pdb}",
+        f"--out={target_out}",
+        f"--seed={seed}",
+        f"--max-outer={max_outer}",
+        f"--max-iterations={max_iterations}",
+        f"--tolerance={tolerance}",
+    ]
+
+    if dry_run:
+        return DesignResult(
+            engine="vprot-relax",
+            out_dir=out_dir,
+            precision=precision,
+            exit_code=0,
+            elapsed_sec=0.0,
+            command=cmd,
+            dry_run=True,
+            artifacts={"relaxed_pdb": str(target_out)},
+            metadata={"n_relax": n_relax, "score": bool(score), "amber_de": eff_amber_de},
+        )
+
+    from vprot.design.relax.biophysics import relax_structure, score_interface_pyrosetta_free
+
+    target_out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    metadata: dict[str, Any] = {}
+    if score:
+        result = score_interface_pyrosetta_free(
+            pdb,
+            target_chain=target_chain,
+            binder_chain=binder_chain,
+            relax=True,
+            relaxed_out_pdb=target_out,
+            n_relax=n_relax,
+            relax_seed=seed,
+            relax_score_mode=relax_score_mode,
+            compute_amber_dE=eff_amber_de,
+        )
+        metadata["biophysics"] = result
+        scores = {
+            k: v
+            for k, v in (result.get("interface", result) if isinstance(result, dict) else {}).items()
+            if isinstance(v, (int, float))
+        }
+    else:
+        outcome = relax_structure(
+            pdb,
+            target_out,
+            max_outer=max_outer,
+            max_iterations=max_iterations,
+            tolerance=tolerance,
+            seed=seed,
+            n_relax=n_relax,
+            score_mode=relax_score_mode,
+        )
+        result = outcome.to_dict()
+        metadata["relax"] = result
+        scores = {k: v for k, v in result.items() if isinstance(v, (int, float))}
+    elapsed = time.perf_counter() - t0
+    candidates = [
+        {
+            "design_id": Path(pdb).stem,
+            "scores": scores,
+            "mode": "relax",
+        }
+    ]
+    res = DesignResult(
+        engine="vprot-relax",
+        out_dir=out_dir,
+        precision=precision,
+        exit_code=0,
+        elapsed_sec=elapsed,
+        command=cmd,
+        artifacts={"relaxed_pdb": str(target_out)},
+        candidates=candidates,
+        metadata=metadata,
+    )
+    res.write_summary()
+    return res
+
+
+def _run_rf2(
+    *,
+    out_dir: Path,
+    precision: str,
+    weights_dir: Path | None,
+    dry_run: bool,
+    pdb: Path | str | None = None,
+    out_pdb: Path | str | None = None,
+    weights: Path | str | None = None,
+    rf2_weights: Path | str | None = None,
+    recycles: int = 10,
+    seed: int = 42,
+    use_cuda_graph: bool = True,
+    extra_args: list[str] | None = None,
+    **unknown: Any,
+) -> DesignResult:
+    if unknown:
+        raise ValueError(f"Unsupported vprot-rf2 options: {', '.join(sorted(unknown.keys()))}")
+    if extra_args:
+        raise ValueError("Unified vprot-rf2 run does not accept raw extra_args.")
+    if pdb is None:
+        raise ValueError("vprot-rf2 requires --pdb <HLT antibody-antigen complex PDB>.")
+    if recycles < 0 or recycles > 50:
+        raise ValueError(f"recycles must be in [0, 50], got {recycles}")
+
+    binary = _require_native_binary("vprot-rfab", dry_run=dry_run)
+    w_rf2 = resolve_weight_path(
+        rf2_weights if rf2_weights is not None else weights,
+        ("rfantibody/rf2_ab.cudw", "rf2_ab.cudw"),
+        weights_dir=weights_dir,
+        label="RF2_Ab weights",
+        required=not dry_run,
+        hint="Run `vprot weights setup --engine vprot-rf2` or `--engine vprot-rfantibody`.",
+    )
+    prec_flag = "--fast" if precision == "fast" else "--exact"
+    cmd = [
+        str(binary) if binary is not None else "vprot-rfab",
+        "serve",
+        "--rf2-weights",
+        str(w_rf2 or "weights/rfantibody/rf2_ab.cudw"),
+        prec_flag,
+    ]
+    target_out = Path(out_pdb) if out_pdb is not None else (out_dir / "folded.pdb")
+    req: dict[str, Any] = {
+        "op": "rf2",
+        "pdb_path": str(pdb),
+        "out_pdb": str(target_out),
+        "recycles": int(recycles),
+        "seed": int(seed),
+        "use_cuda_graph": bool(use_cuda_graph),
+        "return_pdb": False,
+    }
+
+    if dry_run:
+        return DesignResult(
+            engine="vprot-rf2",
+            out_dir=out_dir,
+            precision=precision,
+            exit_code=0,
+            elapsed_sec=0.0,
+            command=cmd,
+            dry_run=True,
+            artifacts={"pdb": str(target_out)},
+            metadata={"request": req, "recycles": recycles},
+        )
+
+    target_out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    reply = _run_native_daemon(cmd, req)
+    elapsed = time.perf_counter() - t0
+    scores: dict[str, Any] = {}
+    for key in ("plddt", "i_pae", "best_cycle", "L"):
+        if isinstance(reply.get(key), (int, float)):
+            scores[key] = float(reply[key])
+    candidates = [
+        {
+            "design_id": Path(pdb).stem,
+            "scores": scores,
+            "mode": "fold",
+        }
+    ]
+    res = DesignResult(
+        engine="vprot-rf2",
+        out_dir=out_dir,
+        precision=precision,
+        exit_code=0,
+        elapsed_sec=elapsed,
+        command=cmd,
+        artifacts={"pdb": str(target_out)},
+        candidates=candidates,
+        metadata={
+            "L": reply.get("L"),
+            "recycles": recycles,
+            "best_cycle": reply.get("best_cycle"),
+            "elapsed_ms": reply.get("elapsed_ms"),
+            "rf2_graph_hits": reply.get("rf2_graph_hits"),
+        },
+    )
+    res.write_summary()
+    return res
+
+
+def _run_af2(
+    *,
+    out_dir: Path,
+    precision: str,
+    weights_dir: Path | None,
+    dry_run: bool,
+    sequences: Any = None,
+    out_pdb: Path | str | None = None,
+    weights: Path | str | None = None,
+    af2_weights: Path | str | None = None,
+    checkpoint: str | None = None,
+    recycles: int = 3,
+    seed: int | None = None,
+    extra_args: list[str] | None = None,
+    **unknown: Any,
+) -> DesignResult:
+    if unknown:
+        raise ValueError(f"Unsupported vprot-af2 options: {', '.join(sorted(unknown.keys()))}")
+    if extra_args:
+        raise ValueError("Unified vprot-af2 run does not accept raw extra_args.")
+    if seed is not None:
+        raise ValueError("vprot-af2 does not support --seed; remove it from the run configuration.")
+    chains = _normalize_sequences(sequences)
+    if not chains:
+        raise ValueError("vprot-af2 requires --sequences (list of chains or JSON file).")
+    chain_seqs = [str(c["sequence"]) for c in chains]
+    model_ckpt = checkpoint or "model_1_multimer_v3"
+    w_af2 = resolve_weight_path(
+        af2_weights if af2_weights is not None else weights,
+        ("alphafold", "af2"),
+        weights_dir=weights_dir,
+        label="AlphaFold2 weights directory",
+        expect_dir=True,
+        required=not dry_run,
+        hint="Run `vprot weights setup --engine vprot-af2` or `--engine vprot-bindcraft2`.",
+    )
+    cf_af2 = find_colabfold_cuda_binary("cf-af2")
+    target_out = Path(out_pdb) if out_pdb is not None else (out_dir / "folded.pdb")
+    cmd = [
+        str(cf_af2) if cf_af2 is not None else "cf-af2",
+        f"--sequence={':'.join(chain_seqs)}",
+        f"--model={model_ckpt}",
+        f"--out={target_out}",
+        f"--recycles={recycles}",
+        f"--weights-dir={w_af2 or 'weights/alphafold'}",
+    ]
+    if precision == "exact":
+        cmd.append("--exact")
+    if dry_run:
+        return DesignResult(
+            engine="vprot-af2",
+            out_dir=out_dir,
+            precision=precision,
+            exit_code=0,
+            elapsed_sec=0.0,
+            command=cmd,
+            dry_run=True,
+            artifacts={"pdb": str(target_out)},
+            metadata={
+                "sequences": chain_seqs,
+                "checkpoint": model_ckpt,
+                "recycles": recycles,
+                "precision": precision,
+            },
+        )
+
+    from vprot.design.bindcraft2.cf_af2_predictor import predict_complex_cf_af2
+
+    if w_af2 is None:
+        raise FileNotFoundError("AlphaFold2 weights directory not found.")
+    target_out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    result = predict_complex_cf_af2(
+        chain_seqs,
+        weights_dir=w_af2,
+        model_name=model_ckpt,
+        num_recycles=recycles,
+        out_pdb=target_out,
+        precision=precision,
+    )
+    elapsed = time.perf_counter() - t0
+    scores = {k: v for k, v in result.items() if isinstance(v, (int, float))}
+    res = DesignResult(
+        engine="vprot-af2",
+        out_dir=out_dir,
+        precision=precision,
+        exit_code=0,
+        elapsed_sec=elapsed,
+        command=cmd,
+        artifacts={"pdb": str(target_out)},
+        candidates=[{"design_id": "af2_prediction", "scores": scores, "mode": "fold"}],
+        metadata={"checkpoint": model_ckpt, "recycles": recycles, "precision": precision, "metrics": result},
+    )
+    res.write_summary()
+    return res
+
+
+def _run_boltz2(
+    *,
+    out_dir: Path,
+    precision: str,
+    weights_dir: Path | None,
+    dry_run: bool,
+    sequences: Any = None,
+    out_path: Path | str | None = None,
+    out_pdb: Path | str | None = None,
+    weights: Path | str | None = None,
+    boltz2_weights: Path | str | None = None,
+    name: str | None = None,
+    recycles: int = 3,
+    samples: int = 1,
+    steps: int = 200,
+    seed: int = 42,
+    seeds: list[int] | None = None,
+    extra_args: list[str] | None = None,
+    **unknown: Any,
+) -> DesignResult:
+    if unknown:
+        raise ValueError(f"Unsupported vprot-boltz2 options: {', '.join(sorted(unknown.keys()))}")
+    if extra_args:
+        raise ValueError("Unified vprot-boltz2 run does not accept raw extra_args.")
+    chains = _normalize_sequences(sequences)
+    if not chains:
+        raise ValueError("vprot-boltz2 requires --sequences (list of chains or JSON file).")
+    w_b2 = resolve_boltz2_weights_root(
+        boltz2_weights if boltz2_weights is not None else weights,
+        weights_dir=weights_dir,
+        required=not dry_run,
+    )
+    cf_af3 = find_colabfold_cuda_binary("cf-af3")
+    design_name = name or "design"
+    target_out = Path(out_path) if out_path is not None else (
+        Path(out_pdb) if out_pdb is not None else (out_dir / f"{design_name}.cif")
+    )
+    cmd = [
+        str(cf_af3) if cf_af3 is not None else "cf-af3",
+        "--model=boltz2",
+        f"--out={target_out}",
+        f"--recycles={recycles}",
+        f"--samples={samples}",
+        f"--steps={steps}",
+        f"--seed={seed}",
+    ]
+    if w_b2 is not None:
+        cmd.append(f"--weights-dir={w_b2}")
+    if precision == "exact":
+        cmd.append("--exact")
+    job_seeds = list(seeds) if seeds else [int(seed)]
+
+    if dry_run:
+        return DesignResult(
+            engine="vprot-boltz2",
+            out_dir=out_dir,
+            precision=precision,
+            exit_code=0,
+            elapsed_sec=0.0,
+            command=cmd,
+            dry_run=True,
+            artifacts={"structure": str(target_out)},
+            metadata={
+                "name": design_name,
+                "chains": chains,
+                "seeds": job_seeds,
+                "recycles": recycles,
+                "steps": steps,
+            },
+        )
+
+    from vprot.design.boltzgen.refold_bridge import build_af3_job_spec, refold_oneshot
+
+    if w_b2 is None:
+        raise FileNotFoundError("Boltz-2 weights directory not found.")
+    target_out.parent.mkdir(parents=True, exist_ok=True)
+    job_spec = build_af3_job_spec(name=design_name, chains=chains, seeds=job_seeds)
+    t0 = time.perf_counter()
+    result = refold_oneshot(
+        job_spec,
+        target_out,
+        weights_dir=w_b2,
+        recycles=recycles,
+        samples=samples,
+        steps=steps,
+        seed=seed,
+        exact_fp32=(precision == "exact"),
+    )
+    elapsed = time.perf_counter() - t0
+    if not result.ok:
+        raise RuntimeError(f"Boltz-2 folding failed (rc={result.exit_code}) for {design_name}")
+    conf = dict(result.confidences)
+    scores = {k: v for k, v in conf.items() if isinstance(v, (int, float))}
+    res = DesignResult(
+        engine="vprot-boltz2",
+        out_dir=out_dir,
+        precision=precision,
+        exit_code=int(result.exit_code),
+        elapsed_sec=elapsed,
+        command=cmd,
+        artifacts={"structure": str(result.output_path)},
+        candidates=[
+            {
+                "design_id": design_name,
+                "scores": scores,
+                "mode": "fold",
+            }
+        ],
+        metadata={
+            "confidences": conf,
+            "iptm": result.iptm,
+            "ptm": result.ptm,
+            "ranking_score": result.ranking_score,
+            "seeds": job_seeds,
+        },
+    )
+    res.write_summary()
+    return res
+
+
+# ---------------------------------------------------------------------------
 # Readiness Probes & Registry
 # ---------------------------------------------------------------------------
 
@@ -1009,6 +1954,106 @@ def _probe_germinal(weights_dir: Path | None) -> dict[str, Any]:
     }
 
 
+def _probe_mpnn_family(engine_name: str, weights_dir: Path | None) -> dict[str, Any]:
+    mpnn_ok = find_native_binary("vprot-mpnn") is not None
+    rel_candidates, label, _hint = _mpnn_weight_spec(engine_name)
+    weight_ok = (
+        resolve_weight_path(
+            None,
+            rel_candidates,
+            weights_dir=weights_dir,
+            label=label,
+            required=False,
+        )
+        is not None
+    )
+    return {
+        "ready": bool(mpnn_ok and weight_ok),
+        "binaries": {"vprot-mpnn": mpnn_ok},
+        "weights": {"model": weight_ok},
+    }
+
+
+def _probe_boltzif(weights_dir: Path | None) -> dict[str, Any]:
+    bin_ok = find_native_binary("vprot-boltzif") is not None
+    weight_ok = (
+        resolve_weight_path(
+            None,
+            ("boltzgen/boltzgen1_ifold.cudw", "boltzgen1_ifold.cudw"),
+            weights_dir=weights_dir,
+            label="BoltzIF weights",
+            required=False,
+        )
+        is not None
+    )
+    return {
+        "ready": bool(bin_ok and weight_ok),
+        "binaries": {"vprot-boltzif": bin_ok},
+        "weights": {"boltzgen1_ifold": weight_ok},
+    }
+
+
+def _probe_relax(weights_dir: Path | None) -> dict[str, Any]:
+    from vprot.design.relax.biophysics import find_relax_binary
+
+    relax_ok = find_relax_binary() is not None
+    return {
+        "ready": relax_ok,
+        "binaries": {"vprot-relax": relax_ok},
+        "weights": {},
+    }
+
+
+def _probe_rf2(weights_dir: Path | None) -> dict[str, Any]:
+    rfab_ok = find_native_binary("vprot-rfab") is not None
+    weight_ok = (
+        resolve_weight_path(
+            None,
+            ("rfantibody/rf2_ab.cudw", "rf2_ab.cudw"),
+            weights_dir=weights_dir,
+            label="RF2_Ab weights",
+            required=False,
+        )
+        is not None
+    )
+    return {
+        "ready": bool(rfab_ok and weight_ok),
+        "binaries": {"vprot-rfab": rfab_ok},
+        "weights": {"rf2_ab": weight_ok},
+    }
+
+
+def _probe_af2(weights_dir: Path | None) -> dict[str, Any]:
+    cf_af2 = find_colabfold_cuda_binary("cf-af2") is not None
+    af2_w = resolve_weight_path(
+        None,
+        ("alphafold", "af2"),
+        weights_dir=weights_dir,
+        label="AlphaFold2 weights directory",
+        expect_dir=True,
+        required=False,
+    )
+    n_npz = len(list(af2_w.glob("params_model_*.npz"))) if af2_w is not None else 0
+    if n_npz == 0 and af2_w is not None and (af2_w / "params").is_dir():
+        n_npz = len(list((af2_w / "params").glob("params_model_*.npz")))
+    return {
+        "ready": bool(cf_af2 and n_npz > 0),
+        "binaries": {"cf-af2": cf_af2},
+        "weights": {"alphafold_npz_count": n_npz},
+    }
+
+
+def _probe_boltz2(weights_dir: Path | None) -> dict[str, Any]:
+    cf_af3 = find_colabfold_cuda_binary("cf-af3") is not None
+    b2_root = resolve_boltz2_weights_root(None, weights_dir=weights_dir, required=False)
+    has_blob = bool(b2_root is not None and (b2_root / BOLTZ2_BLOB_RELPATH).is_file())
+    return {
+        "ready": bool(cf_af3 and has_blob),
+        "binaries": {"cf-af3": cf_af3},
+        "weights": {"boltz2_int8_blob": has_blob},
+    }
+
+
 _ENGINE_REGISTRY: dict[str, EngineSpec] = {}
 
 
@@ -1069,6 +2114,87 @@ register_engine(
         modalities=("antibody", "nanobody", "scfv", "multi-target"),
         runner=_run_germinal_multi,
         readiness_fn=_probe_germinal,
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-mpnn",
+        aliases=("mpnn",),
+        description="Native ProteinMPNN inverse folding (vprot-mpnn resident daemon)",
+        modalities=("protein", "inverse-folding", "antibody"),
+        runner=_make_mpnn_runner("vprot-mpnn"),
+        readiness_fn=lambda w: _probe_mpnn_family("vprot-mpnn", w),
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-solublempnn",
+        aliases=("solublempnn",),
+        description="Native SolubleMPNN inverse folding (vprot-mpnn resident daemon)",
+        modalities=("protein", "soluble", "inverse-folding"),
+        runner=_make_mpnn_runner("vprot-solublempnn"),
+        readiness_fn=lambda w: _probe_mpnn_family("vprot-solublempnn", w),
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-abmpnn",
+        aliases=("abmpnn",),
+        description="Native AbMPNN single- and multi-state antibody inverse folding",
+        modalities=("antibody", "nanobody", "inverse-folding", "multi-state"),
+        runner=_make_mpnn_runner("vprot-abmpnn"),
+        readiness_fn=lambda w: _probe_mpnn_family("vprot-abmpnn", w),
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-boltzif",
+        aliases=("boltzif",),
+        description="Native BoltzIF all-atom inverse folding (vprot-boltzif resident daemon)",
+        modalities=("protein", "peptide", "all-atom", "inverse-folding"),
+        runner=_run_boltzif,
+        readiness_fn=_probe_boltzif,
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-relax",
+        aliases=("relax",),
+        description="Native GPU Amber99SB relaxation (vprot-relax) with optional biophysical scoring",
+        modalities=("protein", "relaxation", "force-field"),
+        precision_modes=("fast",),
+        runner=_run_relax,
+        readiness_fn=_probe_relax,
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-rf2",
+        aliases=("rf2",),
+        description="Zero-DGL resident RF2_Ab antibody/nanobody structure prediction",
+        modalities=("antibody", "nanobody", "structure-prediction"),
+        runner=_run_rf2,
+        readiness_fn=_probe_rf2,
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-af2",
+        aliases=("af2",),
+        description="Resident AlphaFold2/AlphaFold-Multimer structure prediction via cf-af2",
+        modalities=("protein", "complex", "structure-prediction"),
+        runner=_run_af2,
+        readiness_fn=_probe_af2,
+    )
+)
+register_engine(
+    EngineSpec(
+        name="vprot-boltz2",
+        aliases=("boltz2",),
+        description="Resident Boltz-2 all-atom structure prediction via cf-af3 --model=boltz2",
+        modalities=("protein", "peptide", "ligand", "structure-prediction"),
+        runner=_run_boltz2,
+        readiness_fn=_probe_boltz2,
     )
 )
 
