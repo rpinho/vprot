@@ -30,6 +30,8 @@ from vprot.design.af2ig.metrics import (
 
 
 def _preload_cuda_libs() -> None:
+    if sys.platform == "darwin":
+        return
     import ctypes
     from vprot.runtime import discover_nvidia_lib_dirs
 
