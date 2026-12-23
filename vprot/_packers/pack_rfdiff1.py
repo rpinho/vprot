@@ -90,7 +90,7 @@ def main() -> None:
     p.add_argument(
         "--weights-dir",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "weights" / "rfdiff1",
+        default=Path(__file__).resolve().parents[2] / "weights" / "rfdiff1",
         help="Directory for --all packing",
     )
     p.add_argument(

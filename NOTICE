@@ -2,7 +2,7 @@ vProt (formerly cuDesign) — High-Throughput GPU Inference & Design Engine for 
 ========================================================================================================
 
 Original code in `csrc/`, `vprot/` (except where noted below),
-`scripts/`, `benchmarks/`, and `tests/` is licensed under the Apache License, Version 2.0
+`benchmarks/`, and `tests/` is licensed under the Apache License, Version 2.0
 (see `LICENSE`). `vProt` does NOT bundle, mirror, or re-license any model weights.
 Upstream models, submodules, optional runtime libraries, and model parameters downloaded
 by users remain governed solely by their original authors' licenses:

@@ -6,8 +6,8 @@ native bundle loader (M.loadBundle + af3WeightLines), supporting Boltz-2 (primar
 OpenFold3 (openbind0), Protenix-2, and AF3.
 
 Usage:
-    python3 scripts/pack_mosaic.py
-    python3 scripts/pack_mosaic.py --out weights/mosaic --copy
+    python3 -m vprot._packers.pack_mosaic
+    python3 -m vprot._packers.pack_mosaic --out weights/mosaic --copy
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import shutil
 import sys
 from pathlib import Path
 
-VPROT_ROOT = Path(__file__).resolve().parent.parent
+VPROT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = VPROT_ROOT / "weights" / "mosaic"
 
 # Known local pre-staged LocalFold / af3-any-model weight bundles in the vbio workspace.

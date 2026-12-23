@@ -78,6 +78,9 @@ bc2-cuda = "vprot.design.bindcraft2.cli:main"
 where = ["."]
 include = ["vprot*"]
 
+[tool.setuptools.package-data]
+"vprot._build" = ["*.sh"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

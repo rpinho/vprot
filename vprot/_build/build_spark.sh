@@ -2,7 +2,7 @@
 # Install, build and smoke-test on NVIDIA DGX Spark (aarch64 GB10, CUDA 13).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ARCH="${BC2_SPARK_ARCH:-121}"
 DOWNLOAD_WEIGHTS=1
 TESTS=smoke
@@ -10,7 +10,7 @@ CONSTRAINTS=""
 
 usage() {
   cat <<'HELP'
-Usage: bash scripts/build_spark.sh [options]
+Usage: bash vprot/_build/build_spark.sh [options]
 
 Initializes missing submodules, installs both editable packages in .venv, downloads
 AlphaFold weights, builds the native binaries and runs a focused GPU smoke test.
@@ -58,7 +58,7 @@ cd "$ROOT"
 for cmd in git uv nvcc nvidia-smi cmake g++; do
   command -v "$cmd" >/dev/null || fail "Missing prerequisite: $cmd. Install it and rerun this script."
 done
-[[ "$(uname -m)" == aarch64 ]] || fail "This script targets aarch64 DGX Spark; use scripts/build_ext.sh on other hosts."
+[[ "$(uname -m)" == aarch64 ]] || fail "This script targets aarch64 DGX Spark; use vprot/_build/build_ext.sh on other hosts."
 [[ "$(nvcc --version)" == *"release 13."* ]] || fail "Spark setup requires CUDA 13 nvcc on PATH."
 [[ "$(nvcc --list-gpu-code)" == *"sm_${ARCH}"* ]] || fail "nvcc does not support sm_${ARCH}; install CUDA 13 or explicitly try --arch 120."
 
@@ -160,5 +160,5 @@ if [[ "$TESTS" != none ]]; then
 fi
 
 echo "=== Spark setup complete (sm_${ARCH}) ==="
-echo "Activate with: source scripts/activate_spark.sh"
+echo "Activate with: source vprot/_build/activate_spark.sh"
 echo "Package versions and hardware details: logs/spark-{requirements,environment}.txt"

@@ -192,7 +192,7 @@ def pack_atlasfold_model(src_pth: str, out_cudw: str, is_multimer: bool):
 
 
 def main():
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     ap = argparse.ArgumentParser(description="Pack AtlasFold & AtlasLM-3B checkpoints into CUDW v1.")
     ap.add_argument(
         "--downloads-dir",

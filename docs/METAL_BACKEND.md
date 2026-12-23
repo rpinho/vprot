@@ -43,11 +43,11 @@ cd vprot
 pip install -e ".[dev]" "jax>=0.11"
 
 # 2. Build all 20 CMake Metal binaries + 3 nanobind XLA FFI/Metal extensions + colabfold-metal (cf-af2/cf-af3/cf-ef2)
-bash scripts/build_ext.sh --all
+bash vprot/_build/build_ext.sh --all
 
 # Or build individual components:
 #   cmake -S . -B build && cmake --build build -j4   # all 20 build/vprot-* Metal binaries
-#   bash scripts/build_ext.sh                        # _core (BindCraft2), _core_af2ig, mosaic/_core
+#   bash vprot/_build/build_ext.sh                        # _core (BindCraft2), _core_af2ig, mosaic/_core
 #   bash third_party/colabfold-metal/build.sh featurise af2 af3 ef2
 
 # 3. Download & pack model weights (identical .cudw format to CUDA; never bundled)

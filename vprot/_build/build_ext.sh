@@ -7,15 +7,15 @@
 # back cleanly to local nvcc compilation if no matching release exists.
 #
 # Usage:
-#   bash scripts/build_ext.sh                          # fetch prebuilt _core or build sm_80;89;90;120
-#   bash scripts/build_ext.sh --all                    # fetch/build ALL vProt binaries + _core + cf-af2 + cf-af3 + cf-ef2
-#   bash scripts/build_ext.sh --with-cf-af2            # also fetch/build cf-af2 refolding binary
-#   bash scripts/build_ext.sh --with-cf-ef2            # also build cf-ef2 ESMFold2 binary
-#   bash scripts/build_ext.sh --with-vprot-bins     # also fetch/build standalone cuDesign C++/CUDA binaries
-#   bash scripts/build_ext.sh --from-source            # force local nvcc compilation
-#   bash scripts/build_ext.sh --archs 90               # single-arch fast local build (H100/H200)
-#   bash scripts/build_ext.sh --prebuilt-only          # fetch prebuilt only (fail if unavailable)
-#   bash scripts/build_ext.sh --help
+#   bash vprot/_build/build_ext.sh                          # fetch prebuilt _core or build sm_80;89;90;120
+#   bash vprot/_build/build_ext.sh --all                    # fetch/build ALL vProt binaries + _core + cf-af2 + cf-af3 + cf-ef2
+#   bash vprot/_build/build_ext.sh --with-cf-af2            # also fetch/build cf-af2 refolding binary
+#   bash vprot/_build/build_ext.sh --with-cf-ef2            # also build cf-ef2 ESMFold2 binary
+#   bash vprot/_build/build_ext.sh --with-vprot-bins        # also fetch/build standalone vProt C++/CUDA/Metal binaries
+#   bash vprot/_build/build_ext.sh --from-source            # force local nvcc compilation
+#   bash vprot/_build/build_ext.sh --archs 90               # single-arch fast local build (H100/H200)
+#   bash vprot/_build/build_ext.sh --prebuilt-only          # fetch prebuilt only (fail if unavailable)
+#   bash vprot/_build/build_ext.sh --help
 #
 # Environment overrides (equivalent to the flags above):
 #   BC2_CUDA_ARCHS, BC2_BUILD_CF_AF2, BC2_FROM_SOURCE, BC2_PREBUILT_ONLY,
@@ -23,7 +23,7 @@
 #   BC2_ENABLE_UNIFIED_MEM_ADVISE (ON for DGX Spark / GH200 unified memory).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ARCHS="${BC2_CUDA_ARCHS:-80;89;90;120}"
 BUILD_CF_AF2="${BC2_BUILD_CF_AF2:-0}"
 BUILD_CF_AF3="${VPROT_BUILD_CF_AF3:-0}"

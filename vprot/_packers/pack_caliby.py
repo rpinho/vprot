@@ -165,7 +165,7 @@ def pack_caliby(ckpt_path: Path, out_path: Path) -> None:
 
 
 def main() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     p = argparse.ArgumentParser(description="Pack Caliby .ckpt checkpoint into CUDW v1 format.")
     p.add_argument(
         "--ckpt",

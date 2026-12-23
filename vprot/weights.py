@@ -975,31 +975,31 @@ def pack_weight(spec: WeightSpec, raw_path: Path, target_path: Path) -> None:
             raise RuntimeError(f"fetch-weights failed for '{cf_name}' (rc={proc.returncode})")
     elif spec.packer.startswith("script_"):
         script_map = {
-            "script_esmc": ("scripts/pack_esmc.py", "--ckpt"),
-            "script_progen2": ("scripts/pack_progen2.py", "--model-dir"),
-            "script_esm_if1": ("scripts/pack_esm_if1.py", "--ckpt"),
-            "script_caliby": ("scripts/pack_caliby.py", "--ckpt"),
-            "script_rfdiff1": ("scripts/pack_rfdiff1.py", "--ckpt"),
-            "script_pxdesign": ("scripts/pack_pxdesign.py", "--ckpt"),
-            "script_atlasfold": ("scripts/pack_atlasfold.py", "--ckpt"),
-            "script_genie3": ("scripts/pack_genie3.py", "--ckpt"),
-            "script_rfd3": ("scripts/pack_rfd3.py", "--ckpt"),
-            "script_complexa": ("scripts/pack_complexa.py", "--ckpt"),
-            "script_ef2inv": ("scripts/pack_ef2inv.py", "--ckpt"),
+            "script_esmc": ("pack_esmc.py", "--ckpt"),
+            "script_progen2": ("pack_progen2.py", "--model-dir"),
+            "script_esm_if1": ("pack_esm_if1.py", "--ckpt"),
+            "script_caliby": ("pack_caliby.py", "--ckpt"),
+            "script_rfdiff1": ("pack_rfdiff1.py", "--ckpt"),
+            "script_pxdesign": ("pack_pxdesign.py", "--ckpt"),
+            "script_atlasfold": ("pack_atlasfold.py", "--ckpt"),
+            "script_genie3": ("pack_genie3.py", "--ckpt"),
+            "script_rfd3": ("pack_rfd3.py", "--ckpt"),
+            "script_complexa": ("pack_complexa.py", "--ckpt"),
+            "script_ef2inv": ("pack_ef2inv.py", "--ckpt"),
         }
         entry = script_map.get(spec.packer)
         if entry is None:
             raise ValueError(f"Unknown script weight packer: {spec.packer!r}")
-        script_rel, input_flag = entry
-        script_path = _repo_root() / script_rel
+        script_name, input_flag = entry
+        script_path = Path(__file__).resolve().parent / "_packers" / script_name
         if not script_path.is_file():
-            raise FileNotFoundError(f"Packer script not found: {script_path}")
+            raise FileNotFoundError(f"Packer module not found: {script_path}")
         in_arg = raw_path.parent if input_flag == "--model-dir" else raw_path
         if spec.packer == "script_progen2":
             cfg_path = raw_path.parent / "config.json"
             if not cfg_path.is_file():
                 raise FileNotFoundError(
-                    f"Missing config.json beside {raw_path} required by scripts/pack_progen2.py; "
+                    f"Missing config.json beside {raw_path} required by vprot/_packers/pack_progen2.py; "
                     "run `vprot weights setup --engine vprot-progen2` to fetch both files."
                 )
         proc = subprocess.run(
@@ -1007,7 +1007,7 @@ def pack_weight(spec: WeightSpec, raw_path: Path, target_path: Path) -> None:
             check=False,
         )
         if proc.returncode != 0:
-            raise RuntimeError(f"Packer script {script_rel} failed for '{spec.id}' (rc={proc.returncode})")
+            raise RuntimeError(f"Packer vprot/_packers/{script_name} failed for '{spec.id}' (rc={proc.returncode})")
     elif spec.packer == "none":
         target_path.parent.mkdir(parents=True, exist_ok=True)
         if raw_path.resolve() != target_path.resolve():

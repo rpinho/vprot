@@ -1,6 +1,6 @@
 # Model Weights & Third-Party Licenses
 
-`vProt` original code (`csrc/`, `vprot/` except where noted below, `scripts/`, `benchmarks/`, `tests/`) is licensed under the **[Apache License 2.0](https://github.com/vbio-project/vprot/blob/main/LICENSE)**.
+`vProt` original code (`csrc/`, `vprot/` except where noted below, `benchmarks/`, `tests/`) is licensed under the **[Apache License 2.0](https://github.com/vbio-project/vprot/blob/main/LICENSE)**.
 
 !!! important "Weights Are Never Bundled or Re-Licensed"
     **Model weights are never bundled, mirrored, or re-licensed by `vProt`.** Reimplementing inference kernels under Apache 2.0 does not alter or supersede any upstream weight license or third-party code restriction. `vprot weights setup` downloads checkpoints directly from each upstream project's official host, prints the upstream license before downloading, and packs them locally on your machine into `.cudw` format.
