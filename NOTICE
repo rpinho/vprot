@@ -80,7 +80,7 @@ by users remain governed solely by their original authors' licenses:
     - Author: Sergey Ovchinnikov (`sokrypton`)
     - License: THE BEER-WARE LICENSE (Revision 42)
       (see `third_party/colabfold-metal/LICENSE`).
-    - Components: Native Apple Silicon Metal AF3/Boltz-2 (`cf-af3`), AF2 (`cf-af2`), and Amber99SB GPU relaxer (`af2/relax.metal`, `cpp/relax/` -> `vprot-relax`).
+    - Components: Native Apple Silicon Metal AF3/Boltz-2 (`cf-af3`), AF2 (`cf-af2`), ESMFold2 (`cf-ef2`), and Amber99SB GPU relaxer (`af2/relax.metal`, `cpp/relax/` -> `vprot-relax`).
 
 12. Optional AlphaFold 3 Model Parameters (never bundled; only if user invokes `cf-af3 --model=af3`)
     - Source: Google DeepMind AlphaFold 3

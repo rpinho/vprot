@@ -320,17 +320,116 @@ def _cos_sim(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(af, bf) / denom) if denom > 0 else 1.0
 
 
-def run_rfdiff1_gpu_oracle() -> dict[str, Any]:
+def _install_dgl_shim_if_missing() -> None:
+    """Install an exact pure-PyTorch DGL shim for SE3Transformer when `dgl` is unavailable (e.g. macOS arm64)."""
+    import importlib.util
+
+    if importlib.util.find_spec("dgl") is not None:
+        return
+    if "dgl" in sys.modules:
+        return
+
+    import types
+    import torch
+    import torch.nn as nn
+
+    class DGLGraph:
+        def __init__(self, src: torch.Tensor, dst: torch.Tensor, num_nodes: int) -> None:
+            self._src = src.long()
+            self._dst = dst.long()
+            self._num_nodes = int(num_nodes)
+            self.edata: dict[str, torch.Tensor] = {}
+
+        def edges(self) -> tuple[torch.Tensor, torch.Tensor]:
+            return self._src, self._dst
+
+        def num_nodes(self) -> int:
+            return self._num_nodes
+
+        def to(self, device=None, **kwargs):
+            if device is not None:
+                self._src = self._src.to(device)
+                self._dst = self._dst.to(device)
+                self.edata = {k: v.to(device) for k, v in self.edata.items()}
+            return self
+
+    def graph(data, num_nodes: int | None = None) -> DGLGraph:
+        src, dst = data
+        src_t = torch.as_tensor(src, dtype=torch.long)
+        dst_t = torch.as_tensor(dst, dtype=torch.long)
+        if num_nodes is None:
+            n = int(max(src_t.max().item(), dst_t.max().item())) + 1 if src_t.numel() > 0 else 0
+        else:
+            n = int(num_nodes)
+        return DGLGraph(src_t, dst_t, n)
+
+    def e_dot_v(g: DGLGraph, edge_feat: torch.Tensor, node_feat: torch.Tensor) -> torch.Tensor:
+        _, dst = g.edges()
+        return (edge_feat * node_feat[dst]).sum(dim=-1, keepdim=True)
+
+    def edge_softmax(g: DGLGraph, logits: torch.Tensor) -> torch.Tensor:
+        _, dst = g.edges()
+        n = g.num_nodes()
+        shape = (n,) + logits.shape[1:]
+        max_per_dst = torch.full(shape, float("-inf"), dtype=logits.dtype, device=logits.device)
+        idx = dst.view((-1,) + (1,) * (logits.ndim - 1)).expand_as(logits)
+        max_per_dst.scatter_reduce_(0, idx, logits, reduce="amax", include_self=True)
+        shifted = logits - max_per_dst[dst]
+        exp_val = torch.exp(shifted)
+        sum_per_dst = torch.zeros(shape, dtype=logits.dtype, device=logits.device)
+        sum_per_dst.index_add_(0, dst, exp_val)
+        return exp_val / sum_per_dst[dst]
+
+    def copy_e_sum(g: DGLGraph, edge_feat: torch.Tensor) -> torch.Tensor:
+        _, dst = g.edges()
+        out = edge_feat.new_zeros((g.num_nodes(),) + edge_feat.shape[1:])
+        out.index_add_(0, dst, edge_feat)
+        return out
+
+    dgl_mod = types.ModuleType("dgl")
+    dgl_mod.DGLGraph = DGLGraph  # type: ignore[attr-defined]
+    dgl_mod.graph = graph  # type: ignore[attr-defined]
+
+    ops_mod = types.ModuleType("dgl.ops")
+    ops_mod.e_dot_v = e_dot_v  # type: ignore[attr-defined]
+    ops_mod.edge_softmax = edge_softmax  # type: ignore[attr-defined]
+    ops_mod.copy_e_sum = copy_e_sum  # type: ignore[attr-defined]
+    dgl_mod.ops = ops_mod  # type: ignore[attr-defined]
+
+    nn_mod = types.ModuleType("dgl.nn")
+    nn_pt_mod = types.ModuleType("dgl.nn.pytorch")
+    nn_pt_mod.AvgPooling = nn.Identity  # type: ignore[attr-defined]
+    nn_pt_mod.MaxPooling = nn.Identity  # type: ignore[attr-defined]
+    nn_mod.pytorch = nn_pt_mod  # type: ignore[attr-defined]
+    dgl_mod.nn = nn_mod  # type: ignore[attr-defined]
+
+    sys.modules["dgl"] = dgl_mod
+    sys.modules["dgl.ops"] = ops_mod
+    sys.modules["dgl.nn"] = nn_mod
+    sys.modules["dgl.nn.pytorch"] = nn_pt_mod
+
+
+def run_rfdiff1_gpu_oracle(rfdiff1_bin: Path = RFDIFF1_BIN) -> dict[str, Any]:
     """Strict IEEE FP32 --exact & --fast parity for vprot-rfdiff1 vs upstream PyTorch RFdiffusion."""
     import torch
 
     if not UPSTREAM_RFDIFF_DIR.is_dir():
         raise FileNotFoundError(f"Upstream RFdiffusion repo not found at {UPSTREAM_RFDIFF_DIR}")
-    if not RFDIFF1_BIN.is_file():
-        raise FileNotFoundError(f"vprot-rfdiff1 binary not found at {RFDIFF1_BIN}")
+    if not rfdiff1_bin.is_file():
+        raise FileNotFoundError(f"vprot-rfdiff1 binary not found at {rfdiff1_bin}")
 
     os.environ.setdefault("DGLBACKEND", "pytorch")
-    sys.path.insert(0, str(UPSTREAM_RFDIFF_DIR))
+    if not hasattr(torch.jit, "script"):
+        torch.jit.script = lambda fn, *args, **kwargs: fn  # type: ignore[attr-defined]
+    if not torch.cuda.is_available():
+        torch.cuda.nvtx.range_push = lambda *args, **kwargs: None  # type: ignore[assignment]
+        torch.cuda.nvtx.range_pop = lambda *args, **kwargs: None  # type: ignore[assignment]
+    _install_dgl_shim_if_missing()
+    se3_dir = UPSTREAM_RFDIFF_DIR / "env" / "SE3Transformer"
+    if se3_dir.is_dir() and str(se3_dir) not in sys.path:
+        sys.path.insert(0, str(se3_dir))
+    if str(UPSTREAM_RFDIFF_DIR) not in sys.path:
+        sys.path.insert(0, str(UPSTREAM_RFDIFF_DIR))
     from rfdiffusion.RoseTTAFoldModel import RoseTTAFoldModule
     from rfdiffusion.kinematics import xyz_to_t2d
     from rfdiffusion import util as rf_util
@@ -338,7 +437,7 @@ def run_rfdiff1_gpu_oracle() -> dict[str, Any]:
     # Disable TF32 for strict IEEE FP32 PyTorch reference
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     report: dict[str, Any] = {}
     # Use L=72 (> str_refiner top_k=64) so upstream make_topk_graph(top_k=64) does not include
@@ -493,7 +592,7 @@ def run_rfdiff1_gpu_oracle() -> dict[str, Any]:
                 odir.mkdir()
                 out_txt = subprocess.check_output(
                     [
-                        str(RFDIFF1_BIN), "verify",
+                        str(rfdiff1_bin), "verify",
                         "--weights", str(cudw_path),
                         "--fixture-dir", str(fdir),
                         "--out-dir", str(odir),
@@ -554,12 +653,13 @@ def run_rfdiff1_gpu_oracle() -> dict[str, Any]:
 
             report[tag] = tag_rep
         del model
-        torch.cuda.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     # Live resident --serve stdio smoke test (fast mode)
     print("\n=== [RFdiff1 Serve Smoke] ===", flush=True)
     proc = subprocess.Popen(
-        [str(RFDIFF1_BIN), "serve", "--weights", str(RFDIFF1_WEIGHTS_DIR / "base_ckpt.cudw"), "--fast"],
+        [str(rfdiff1_bin), "serve", "--weights", str(RFDIFF1_WEIGHTS_DIR / "base_ckpt.cudw"), "--fast"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -605,6 +705,8 @@ def run_af2ig_gpu_oracle() -> dict[str, Any]:
     import haiku as hk
 
     jax.config.update("jax_default_matmul_precision", "highest")
+    if sys.platform == "darwin" and jax.default_backend() == "cpu":
+        jax.config.update("jax_disable_jit", True)
 
     # JAX 0.6+ compatibility shims for upstream 2022 dl_binder_design/af2_initial_guess AlphaFold2 code
     if not hasattr(jax, "tree_map"):
@@ -617,6 +719,17 @@ def run_af2ig_gpu_oracle() -> dict[str, Any]:
         jax.tree_unflatten = jax.tree_util.tree_unflatten  # type: ignore[attr-defined]
     if not hasattr(jax, "tree_multimap"):
         jax.tree_multimap = jax.tree_util.tree_map  # type: ignore[attr-defined]
+    if "tree" not in sys.modules:
+        try:
+            import tree as _dm_tree  # noqa: F401
+        except ImportError:
+            _tree_mod = types.ModuleType("tree")
+            _tree_mod.map_structure = jax.tree_util.tree_map  # type: ignore[attr-defined]
+            _tree_mod.flatten = jax.tree_util.tree_leaves  # type: ignore[attr-defined]
+            _tree_mod.unflatten_as = lambda struct, leaves: jax.tree_util.tree_unflatten(
+                jax.tree_util.tree_structure(struct), leaves
+            )  # type: ignore[attr-defined]
+            sys.modules["tree"] = _tree_mod
     if not hasattr(jax, "util"):
         try:
             import jax._src.util as _jax_src_util  # type: ignore[import-not-found]
@@ -868,6 +981,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Oracle parity & unit tests for vprot-rfdiff1 and vprot-af2ig")
     p.add_argument("--rfdiff1", action="store_true", help="Run GPU FP32/BF16 oracle parity for vprot-rfdiff1")
     p.add_argument("--af2ig", action="store_true", help="Run GPU FP32/BF16 oracle parity for vprot-af2ig")
+    p.add_argument("--bin-dir", type=Path, default=REPO_ROOT / "build", help="Directory containing vprot-rfdiff1 binary")
     p.add_argument("--cpu-only", action="store_true", help="Run CPU unit tests only")
     args = p.parse_args()
 
@@ -880,7 +994,7 @@ def main() -> int:
         return 0
 
     if args.rfdiff1:
-        run_rfdiff1_gpu_oracle()
+        run_rfdiff1_gpu_oracle(rfdiff1_bin=args.bin_dir / "vprot-rfdiff1")
     if args.af2ig:
         run_af2ig_gpu_oracle()
     return 0

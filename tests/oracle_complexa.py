@@ -342,8 +342,9 @@ def test_serve_stdio(binary: Path, weights: Path, ae_weights: Path, fix_dir: Pat
         assert ready_line, f"No ready banner; stderr={proc.stderr.read()}"
         ready = json.loads(ready_line)
         assert ready.get("event") == "ready" and ready.get("model") == "complexa", ready
-        assert ready.get("vmm_active") is True, f"Expected vmm_active=True: {ready}"
-        print(f"  [serve] ready: vmm_active={ready['vmm_active']} mode={ready['mode']}")
+        if sys.platform != "darwin":
+            assert ready.get("vmm_active") is True, f"Expected vmm_active=True: {ready}"
+        print(f"  [serve] ready: vmm_active={ready.get('vmm_active')} mode={ready['mode']}")
 
         def rpc(obj: dict) -> dict:
             proc.stdin.write(json.dumps(obj) + "\n")
@@ -432,7 +433,7 @@ def main() -> int:
         np.ascontiguousarray(fx["target_mask"], dtype=np.uint8).tofile(fix_dir / "target_mask.u8")
 
         print(f"[oracle] Loading {args.ckpt} in FP32...")
-        raw_dn = torch.load(str(args.ckpt), map_location="cpu")["state_dict"]
+        raw_dn = torch.load(str(args.ckpt), map_location="cpu", weights_only=False)["state_dict"]
         sd_dn = {k[3:]: v.detach().to(torch.float32) for k, v in raw_dn.items() if k.startswith("nn.")}
         del raw_dn
 
@@ -470,7 +471,7 @@ def main() -> int:
         del sd_dn
 
         print(f"[oracle] Loading {args.ae_ckpt} in FP32 & running decoder ref...")
-        raw_ae = torch.load(str(args.ae_ckpt), map_location="cpu")["state_dict"]
+        raw_ae = torch.load(str(args.ae_ckpt), map_location="cpu", weights_only=False)["state_dict"]
         sd_dec = {k[8:]: v.detach().to(torch.float32) for k, v in raw_ae.items() if k.startswith("decoder.")}
         del raw_ae
         dec_coors, dec_logits = run_decoder_ref(sd_dec, torch.from_numpy(fx["dec_ca"]), torch.from_numpy(fx["dec_lat"]))

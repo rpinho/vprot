@@ -140,7 +140,7 @@ def main() -> int:
     _install_stub_modules()
 
     print(f"Loading denoiser checkpoint: {args.ckpt}")
-    ckpt = torch.load(str(args.ckpt), map_location="cpu")
+    ckpt = torch.load(str(args.ckpt), map_location="cpu", weights_only=False)
     sd = ckpt["state_dict"] if "state_dict" in ckpt else ckpt
     denoiser_tensors = _extract_prefix(sd, "nn.", "nn.")
     if not denoiser_tensors:
@@ -149,7 +149,7 @@ def main() -> int:
 
     if args.ae_ckpt is not None and args.ae_ckpt.exists():
         print(f"Loading autoencoder checkpoint: {args.ae_ckpt}")
-        ae_ckpt = torch.load(str(args.ae_ckpt), map_location="cpu")
+        ae_ckpt = torch.load(str(args.ae_ckpt), map_location="cpu", weights_only=False)
         ae_sd = ae_ckpt["state_dict"] if "state_dict" in ae_ckpt else ae_ckpt
         dec_tensors = _extract_prefix(ae_sd, "decoder.", "decoder.")
         if not dec_tensors:

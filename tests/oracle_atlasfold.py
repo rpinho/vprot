@@ -216,7 +216,9 @@ def verify_mode(mode: str, seqs: list[str], binary: str, lm_cudw: str, fold_cudw
     pair_mask = seq_mask[:, None] & seq_mask[None, :]
     atom14_mask = raw_np["atom14_mask"].astype(bool)
 
-    with torch.no_grad(), torch.autocast(device_type="cuda", enabled=False):
+    import contextlib
+    autocast_ctx = torch.autocast(device_type="cuda", enabled=False) if device.type == "cuda" else contextlib.nullcontext()
+    with torch.no_grad(), autocast_ctx:
         model.compute_rel_pos_encoding(batch)
         # Stage 1: LM embedder (deterministic mlm_mask=0)
         ref_s_lm, ref_z_lm = model.run_lm_embedder(batch, mlm_mask=None)
@@ -256,7 +258,8 @@ def verify_mode(mode: str, seqs: list[str], binary: str, lm_cudw: str, fold_cudw
 
     # Free PyTorch GPU VRAM before running native CUDA engine!
     del model, batch, ref_s_lm, ref_z_lm, ref_s, ref_z, ref_disto, x_noisy_t, pair_bias, single_cond, ref_x_den, conf_out
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     with tempfile.TemporaryDirectory(dir=os.path.join(VPROT_ROOT, "tmp")) as tmpd:
         in_dir = os.path.join(tmpd, "in")

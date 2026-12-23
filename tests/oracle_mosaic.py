@@ -94,7 +94,9 @@ def test_cli_serve(bundle: Path) -> dict:
         assert ready["ok"] is True
         assert ready["model"] == "vprot-mosaic"
         assert ready["family"] == "boltz2"
-        assert ready["vmm_active"] is True
+        if sys.platform != "darwin":
+            assert ready["vmm_active"] is True
+        vmm_active = bool(ready.get("vmm_active", False))
 
         def rpc(obj: dict) -> dict:
             proc.stdin.write(json.dumps(obj) + "\n")
@@ -107,7 +109,9 @@ def test_cli_serve(bundle: Path) -> dict:
 
         r_ping = rpc({"id": "p1", "op": "ping"})
         print("  ping  :", r_ping, flush=True)
-        assert r_ping["id"] == "p1" and r_ping["ok"] is True and r_ping["vmm_active"] is True
+        assert r_ping["id"] == "p1" and r_ping["ok"] is True
+        if vmm_active:
+            assert r_ping["vmm_active"] is True
 
         r_des = rpc({
             "id": "d1",
@@ -136,15 +140,21 @@ def test_cli_serve(bundle: Path) -> dict:
 
         r_ping2 = rpc({"id": "p2", "op": "ping"})
         print("  ping2 :", r_ping2, flush=True)
-        assert r_ping2["vmm_mapped_mb"] > 0.0
+        if vmm_active:
+            assert r_ping2["vmm_mapped_mb"] > 0.0
 
         r_trim = rpc({"id": "t1", "op": "trim"})
         print("  trim  :", r_trim, flush=True)
-        assert r_trim["id"] == "t1" and r_trim["ok"] is True and r_trim["reclaimed_mb"] > 0.0
+        assert r_trim["id"] == "t1" and r_trim["ok"] is True
+        if vmm_active:
+            assert r_trim["reclaimed_mb"] > 0.0
+        else:
+            assert r_trim["reclaimed_mb"] >= 0.0
 
         r_ping3 = rpc({"id": "p3", "op": "ping"})
         print("  ping3 :", r_ping3, flush=True)
-        assert r_ping3["vmm_mapped_mb"] < r_ping2["vmm_mapped_mb"]
+        if vmm_active:
+            assert r_ping3["vmm_mapped_mb"] < r_ping2["vmm_mapped_mb"]
 
         r_quit = rpc({"id": "q1", "op": "quit"})
         print("  quit  :", r_quit, flush=True)
@@ -200,8 +210,9 @@ def test_tier_a_jax_ffi(bundle: Path) -> dict:
 
     backend = jax.default_backend()
     print(f"  JAX {jax.__version__} backend={backend}", flush=True)
-    if backend != "gpu":
-        print("  [SKIP] JAX is not on GPU backend", flush=True)
+    allowed_backends = ("gpu", "cpu") if sys.platform == "darwin" else ("gpu",)
+    if backend not in allowed_backends:
+        print(f"  [SKIP] JAX backend {backend!r} not in {allowed_backends}", flush=True)
         return {"skipped": True, "reason": f"backend={backend}"}
 
     Lb = 24

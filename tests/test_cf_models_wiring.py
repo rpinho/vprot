@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import threading
 import urllib.request
 from pathlib import Path
@@ -1139,6 +1140,10 @@ def test_server_and_client_all_new_models_and_embed_endpoint(tmp_path: Path) -> 
 
 def test_cf_ef2_binary_built_for_all_four_archs() -> None:
     repo_root = Path(__file__).resolve().parent.parent
+    if sys.platform == "darwin":
+        cf_ef2 = repo_root / "third_party" / "colabfold-metal" / "cf-ef2"
+        assert cf_ef2.is_file() and os.access(cf_ef2, os.X_OK), "cf-ef2 Metal binary must be built and executable"
+        return
     cf_ef2 = repo_root / "third_party" / "colabfold-cuda" / "cf-ef2"
     arch_file = repo_root / "third_party" / "colabfold-cuda" / "cf-ef2.arch"
     assert cf_ef2.is_file() and os.access(cf_ef2, os.X_OK), "cf-ef2 binary must be built and executable"
