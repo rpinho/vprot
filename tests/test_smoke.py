@@ -273,13 +273,16 @@ def test_bindcraft2_namespace_and_manifest_resolution(tmp_path: Path, monkeypatc
     assert "bindcraft2" not in Path(spec.origin).parts
 
     # Migrated oracle fixture manifests with legacy absolute paths resolve to cuDesign's submodule.
+    # Needs the BindCraft2 submodule checkout (`git clone --recursive`); the rest of the test does not.
     from tests.bindcraft2.test_grad_parity import _resolve_manifest_settings
 
-    legacy = "/nonexistent/legacy/bindcraft2-cuda/third_party/BindCraft2/examples/pdl1_denovo.json"
-    resolved = _resolve_manifest_settings(legacy)
-    assert resolved.is_file()
-    assert resolved.name == "pdl1_denovo.json"
-    assert str(resolved).startswith(str(Path(__file__).resolve().parents[1]))
+    repo_root = Path(__file__).resolve().parents[1]
+    if (repo_root / "third_party" / "BindCraft2" / "examples" / "pdl1_denovo.json").is_file():
+        legacy = "/nonexistent/legacy/bindcraft2-cuda/third_party/BindCraft2/examples/pdl1_denovo.json"
+        resolved = _resolve_manifest_settings(legacy)
+        assert resolved.is_file()
+        assert resolved.name == "pdl1_denovo.json"
+        assert str(resolved).startswith(str(repo_root))
 
     # CUDESIGN_COLABFOLD_CUDA_DIR fallback discovers cf-af2 even for non-editable installs.
     try:
