@@ -465,6 +465,13 @@ def _run_serve_cli(argv: list[str]) -> int:
         help="Restrict server-side output path writes to this directory (repeatable)",
     )
     ap.add_argument("--cors-allow-origin", type=str, default=None, help="Optional CORS Access-Control-Allow-Origin header")
+    ap.add_argument(
+        "--allowed-host",
+        type=str,
+        action="append",
+        default=[],
+        help="Extra Host header name accepted on a loopback-bound server, e.g. a tunnel alias (repeatable)",
+    )
     ap.add_argument("--max-connections", type=int, default=128, help="Max concurrent HTTP connections (default: 128)")
 
     prec = ap.add_mutually_exclusive_group()
@@ -510,6 +517,7 @@ def _run_serve_cli(argv: list[str]) -> int:
         allow_write_roots=list(args.allow_write_root or []),
         cors_allow_origin=args.cors_allow_origin,
         max_connections=args.max_connections,
+        allowed_hosts=list(args.allowed_host or []),
     )
     server = VProtServer(cfg)
     try:
