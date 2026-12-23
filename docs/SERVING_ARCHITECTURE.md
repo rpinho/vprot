@@ -95,6 +95,8 @@ vprot serve --host 0.0.0.0 --port 8000 \
 
 Pass `"stream": true` (or `Accept: text/event-stream`) on any inference/design endpoint to stream SSE events (`started` → `result` → `done`).
 
+All `POST` requests must send `Content-Type: application/json` (otherwise `415`), and any `POST` or `OPTIONS` request carrying an `Origin` header is checked directly (`403` for `Origin: null` or non-loopback origins unless explicitly permitted by `--cors-allow-origin`). Together these prevent arbitrary web pages from driving a local server via preflightless cross-origin requests. When bound to a loopback address, the server also requires a single valid `Host` header on HTTP/1.1 (`400` if missing or duplicated) and rejects non-loopback or malformed `Host` values (`421`) to block DNS-rebinding attacks; pass `--allowed-host NAME` (repeatable) for SSH-tunnel aliases or a local reverse proxy, and combine with `--allow-read-root` / `--allow-write-root` (opt-in so cluster `/scratch` paths work seamlessly by default) whenever restricting server-side file I/O paths.
+
 ### Python SDK (`VProtClient`)
 
 ```python
