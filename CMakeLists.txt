@@ -14,6 +14,16 @@ option(VPROT_BUILD_BOLTZGEN "Build native BoltzGen / BoltzIF engine" ON)
 option(VPROT_BUILD_RFANTIBODY "Build native RFantibody engine" ON)
 option(VPROT_BUILD_MPNN "Build native ProteinMPNN / AbMPNN engine" ON)
 option(VPROT_BUILD_RELAX "Build native Amber99SB GPU relaxer (omm-relax)" ON)
+option(VPROT_BUILD_PLM "Build native PLM engines (vprot-esmc, vprot-progen2)" ON)
+option(VPROT_BUILD_INVFOLD "Build native Inverse Folding engines (vprot-esm-if1, vprot-caliby)" ON)
+option(VPROT_BUILD_RFDIFF1 "Build native general RFdiffusion1 engine (vprot-rfdiff1)" ON)
+option(VPROT_BUILD_PXDESIGN "Build native PXDesign engine (vprot-pxdesign)" ON)
+option(VPROT_BUILD_GENIE3 "Build native Genie 3 engine (vprot-genie3)" ON)
+option(VPROT_BUILD_ATLASFOLD "Build native AtlasFold engine (vprot-atlasfold)" ON)
+option(VPROT_BUILD_COMPLEXA "Build native Proteina-Complexa engine (vprot-complexa)" ON)
+option(VPROT_BUILD_RFD3 "Build native RFdiffusion3 engine (vprot-rfd3)" ON)
+option(VPROT_BUILD_EF2INV "Build native ESMFold2 differentiable binder design engine (vprot-ef2inv)" ON)
+option(VPROT_BUILD_MOSAIC "Build native Mosaic differentiable binder design engine (vprot-mosaic)" ON)
 option(VPROT_STATIC_CUDART "Link CUDA runtime statically for portable prebuilt binaries" ON)
 option(VPROT_BUILD_PYTHON "Build nanobind Python bindings" OFF)
 
@@ -242,12 +252,14 @@ endif()
 
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
   set(CMAKE_CUDA_ARCHITECTURES "80;89;90;120;121")
 endif()
 
 find_package(CUDAToolkit REQUIRED)
+find_package(Threads REQUIRED)
 set(CMAKE_BUILD_RPATH "${CUDAToolkit_LIBRARY_DIR}")
 if(VPROT_STATIC_CUDART)
   set(CMAKE_CUDA_RUNTIME_LIBRARY Static)
@@ -389,6 +401,46 @@ if(VPROT_BUILD_RELAX AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/colabfo
     $<$<COMPILE_LANGUAGE:CUDA>:-O3>
     $<$<COMPILE_LANGUAGE:CXX>:-O3>
   )
+endif()
+
+if(VPROT_BUILD_PLM AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/plm/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/plm)
+endif()
+
+if(VPROT_BUILD_INVFOLD AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/invfold/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/invfold)
+endif()
+
+if(VPROT_BUILD_RFDIFF1 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/rfdiff1/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/rfdiff1)
+endif()
+
+if(VPROT_BUILD_PXDESIGN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/pxdesign/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/pxdesign)
+endif()
+
+if(VPROT_BUILD_GENIE3 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/genie3/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/genie3)
+endif()
+
+if(VPROT_BUILD_ATLASFOLD AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/atlasfold/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/atlasfold)
+endif()
+
+if(VPROT_BUILD_COMPLEXA AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/complexa/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/complexa)
+endif()
+
+if(VPROT_BUILD_RFD3 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/rfd3/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/rfd3)
+endif()
+
+if(VPROT_BUILD_EF2INV AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/ef2inv/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/ef2inv)
+endif()
+
+if(VPROT_BUILD_MOSAIC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/cuda/mosaic/CMakeLists.txt")
+  add_subdirectory(csrc/cuda/mosaic)
 endif()
 
 message(STATUS "vProt configured for CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
