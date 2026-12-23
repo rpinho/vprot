@@ -8,8 +8,9 @@
 #
 # Usage:
 #   bash scripts/build_ext.sh                          # fetch prebuilt _core or build sm_80;89;90;120
-#   bash scripts/build_ext.sh --all                    # fetch/build ALL cuDesign binaries + _core + cf-af2 + cf-af3
+#   bash scripts/build_ext.sh --all                    # fetch/build ALL vProt binaries + _core + cf-af2 + cf-af3 + cf-ef2
 #   bash scripts/build_ext.sh --with-cf-af2            # also fetch/build cf-af2 refolding binary
+#   bash scripts/build_ext.sh --with-cf-ef2            # also build cf-ef2 ESMFold2 binary
 #   bash scripts/build_ext.sh --with-vprot-bins     # also fetch/build standalone cuDesign C++/CUDA binaries
 #   bash scripts/build_ext.sh --from-source            # force local nvcc compilation
 #   bash scripts/build_ext.sh --archs 90               # single-arch fast local build (H100/H200)
@@ -26,6 +27,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARCHS="${BC2_CUDA_ARCHS:-80;89;90;120}"
 BUILD_CF_AF2="${BC2_BUILD_CF_AF2:-0}"
 BUILD_CF_AF3="${VPROT_BUILD_CF_AF3:-0}"
+BUILD_CF_EF2="${VPROT_BUILD_CF_EF2:-0}"
 BUILD_VPROT_BINS="${VPROT_BUILD_BINS:-0}"
 FROM_SOURCE="${BC2_FROM_SOURCE:-0}"
 PREBUILT_ONLY="${BC2_PREBUILT_ONLY:-0}"
@@ -42,8 +44,9 @@ while (($#)); do
       ARCHS="$2"; FROM_SOURCE=1; shift ;;
     --with-cf-af2) BUILD_CF_AF2=1 ;;
     --with-cf-af3) BUILD_CF_AF3=1 ;;
+    --with-cf-ef2) BUILD_CF_EF2=1 ;;
     --with-vprot-bins) BUILD_VPROT_BINS=1 ;;
-    --all) BUILD_CF_AF2=1; BUILD_CF_AF3=1; BUILD_VPROT_BINS=1 ;;
+    --all) BUILD_CF_AF2=1; BUILD_CF_AF3=1; BUILD_CF_EF2=1; BUILD_VPROT_BINS=1 ;;
     --from-source) FROM_SOURCE=1 ;;
     --prebuilt-only) PREBUILT_ONLY=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -79,16 +82,38 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   rm -f "${ROOT}/vprot/design/bindcraft2/_core.srchash"
   ls -lh "${ROOT}"/vprot/design/bindcraft2/_core*.so
 
+  if [[ -f "${ROOT}/vprot/design/af2ig/csrc/CMakeLists.txt" ]]; then
+    echo "=== Building Apple Silicon Metal vprot.design.af2ig._core_af2ig (python: ${PYTHON_BIN}) ==="
+    "${CMAKE_BIN}" -S "${ROOT}/vprot/design/af2ig/csrc" -B "${ROOT}/build_af2ig" \
+      -DPython_EXECUTABLE="${PYTHON_BIN}"
+    "${CMAKE_BIN}" --build "${ROOT}/build_af2ig" -j"${BC2_BUILD_JOBS:-${NCPU}}"
+    ls -lh "${ROOT}"/vprot/design/af2ig/_core_af2ig*.so
+  fi
+
+  if [[ -f "${ROOT}/csrc/metal/mosaic/CMakeLists.txt" ]]; then
+    echo "=== Building Apple Silicon Metal vprot.design.mosaic._core (python: ${PYTHON_BIN}) ==="
+    "${CMAKE_BIN}" -S "${ROOT}/csrc/metal/mosaic" -B "${ROOT}/build_mosaic_ffi" \
+      -DVPROT_MOSAIC_BUILD_FFI=ON \
+      -DPython_EXECUTABLE="${PYTHON_BIN}" \
+      -DPython3_EXECUTABLE="${PYTHON_BIN}"
+    "${CMAKE_BIN}" --build "${ROOT}/build_mosaic_ffi" --target _core -j"${BC2_BUILD_JOBS:-${NCPU}}"
+    ls -lh "${ROOT}"/vprot/design/mosaic/_core*.so
+  fi
+
   if [[ "${BUILD_VPROT_BINS}" == "1" ]]; then
     echo "=== Building standalone vprot Metal binaries ==="
     "${CMAKE_BIN}" -S "${ROOT}" -B "${ROOT}/build"
     "${CMAKE_BIN}" --build "${ROOT}/build" -j"${BC2_BUILD_JOBS:-${NCPU}}"
   fi
 
-  if [[ "${BUILD_CF_AF2}" == "1" || "${BUILD_CF_AF3}" == "1" ]]; then
+  if [[ "${BUILD_CF_AF2}" == "1" || "${BUILD_CF_AF3}" == "1" || "${BUILD_CF_EF2}" == "1" ]]; then
     if [[ -f "${ROOT}/third_party/colabfold-metal/build.sh" ]]; then
-      echo "=== Building colabfold-metal (cf-af2 / cf-af3) ==="
-      bash "${ROOT}/third_party/colabfold-metal/build.sh" all
+      cf_ports=(featurise)
+      [[ "${BUILD_CF_AF2}" == "1" ]] && cf_ports+=(af2)
+      [[ "${BUILD_CF_AF3}" == "1" ]] && cf_ports+=(af3)
+      [[ "${BUILD_CF_EF2}" == "1" ]] && cf_ports+=(ef2)
+      echo "=== Building colabfold-metal (${cf_ports[*]}) ==="
+      bash "${ROOT}/third_party/colabfold-metal/build.sh" "${cf_ports[@]}"
     fi
   fi
   echo "=== macOS Metal build complete ==="

@@ -31,17 +31,38 @@ if(APPLE)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
   function(vprot_embed_metal out_cpp symbol_name metal_file)
-    set(abs_metal "${CMAKE_CURRENT_SOURCE_DIR}/${metal_file}")
+    set(_embed_script "${CMAKE_SOURCE_DIR}/csrc/metal/common/embed_msl.py")
+    set(_common_math "${CMAKE_SOURCE_DIR}/csrc/metal/common/common_math.metal")
     set(gen_cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/${out_cpp}")
-    add_custom_command(
-      OUTPUT "${gen_cpp}"
-      COMMAND "${Python3_EXECUTABLE}"
-              "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/common/embed_msl.py"
-              "${symbol_name}" "${abs_metal}" "${gen_cpp}"
-      DEPENDS "${abs_metal}" "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/common/embed_msl.py"
-      COMMENT "Embedding Metal shader ${metal_file} -> ${symbol_name}"
-      VERBATIM
-    )
+    set(_inputs "")
+    foreach(_mf IN ITEMS "${metal_file}" ${ARGN})
+      if(IS_ABSOLUTE "${_mf}")
+        list(APPEND _inputs "${_mf}")
+      else()
+        list(APPEND _inputs "${CMAKE_CURRENT_SOURCE_DIR}/${_mf}")
+      endif()
+    endforeach()
+    list(LENGTH _inputs _n_inputs)
+    if(_n_inputs GREATER 1)
+      add_custom_command(
+        OUTPUT "${gen_cpp}"
+        COMMAND "${Python3_EXECUTABLE}" "${_embed_script}"
+                --multi "${symbol_name}" "${gen_cpp}" ${_inputs}
+        DEPENDS ${_inputs} "${_embed_script}" "${_common_math}"
+        COMMENT "Embedding Metal shaders -> ${symbol_name}"
+        VERBATIM
+      )
+    else()
+      list(GET _inputs 0 _abs_metal)
+      add_custom_command(
+        OUTPUT "${gen_cpp}"
+        COMMAND "${Python3_EXECUTABLE}" "${_embed_script}"
+                "${symbol_name}" "${_abs_metal}" "${gen_cpp}"
+        DEPENDS "${_abs_metal}" "${_embed_script}" "${_common_math}"
+        COMMENT "Embedding Metal shader ${metal_file} -> ${symbol_name}"
+        VERBATIM
+      )
+    endif()
     set(${out_cpp}_PATH "${gen_cpp}" PARENT_SCOPE)
   endfunction()
 
@@ -244,6 +265,46 @@ if(APPLE)
         $<$<COMPILE_LANGUAGE:OBJCXX>:-O3 -fobjc-arc>
       )
     endif()
+  endif()
+
+  if(VPROT_BUILD_PLM AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/plm/CMakeLists.txt")
+    add_subdirectory(csrc/metal/plm)
+  endif()
+
+  if(VPROT_BUILD_ATLASFOLD AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/atlasfold/CMakeLists.txt")
+    add_subdirectory(csrc/metal/atlasfold)
+  endif()
+
+  if(VPROT_BUILD_INVFOLD AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/invfold/CMakeLists.txt")
+    add_subdirectory(csrc/metal/invfold)
+  endif()
+
+  if(VPROT_BUILD_RFDIFF1 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/rfdiff1/CMakeLists.txt")
+    add_subdirectory(csrc/metal/rfdiff1)
+  endif()
+
+  if(VPROT_BUILD_PXDESIGN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/pxdesign/CMakeLists.txt")
+    add_subdirectory(csrc/metal/pxdesign)
+  endif()
+
+  if(VPROT_BUILD_GENIE3 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/genie3/CMakeLists.txt")
+    add_subdirectory(csrc/metal/genie3)
+  endif()
+
+  if(VPROT_BUILD_COMPLEXA AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/complexa/CMakeLists.txt")
+    add_subdirectory(csrc/metal/complexa)
+  endif()
+
+  if(VPROT_BUILD_RFD3 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/rfd3/CMakeLists.txt")
+    add_subdirectory(csrc/metal/rfd3)
+  endif()
+
+  if(VPROT_BUILD_EF2INV AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/ef2inv/CMakeLists.txt")
+    add_subdirectory(csrc/metal/ef2inv)
+  endif()
+
+  if(VPROT_BUILD_MOSAIC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/csrc/metal/mosaic/CMakeLists.txt")
+    add_subdirectory(csrc/metal/mosaic)
   endif()
 
   message(STATUS "vProt configured for Apple Silicon Metal backend (arm64)")
